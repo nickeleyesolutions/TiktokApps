@@ -16,6 +16,7 @@ import { clearGlyphCache } from './glyphs.js';
 import { GateTerminal, CLASS_COLORS } from './rules.js';
 import { GateView, GX, GY } from './view.js';
 import { drawFighters, lunge } from './fighters.js';
+import { followShow } from '../shared/shows.js';
 
 const params = new URLSearchParams(location.search);
 const serverMode = typeof window.io === 'function' && !params.has('demo');
@@ -326,6 +327,7 @@ let socket = null;
 let mock = null;
 if (serverMode) {
   socket = window.io({ query: { role: 'stage', mode: 'gate', key: params.get('key') || '' } });
+  followShow({ socket, params, me: 'time' });
   socket.on('weights', applyWeights);
   socket.on('evt', onEvent);
   socket.on('evts', (list) => Array.isArray(list) && list.forEach(onEvent));

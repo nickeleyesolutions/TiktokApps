@@ -1760,7 +1760,7 @@ console.log('tiktok bridge');
 // ------------------------------------------------------ show switcher (server side)
 console.log('show switcher');
 {
-  const { SHOWS, SHOW_IDS, showId, showUrl, pageShow } = await import('../public/js/shared/shows.js');
+  const { SHOWS, SHOW_IDS, showId, showUrl, pageShow, followShow } = await import('../public/js/shared/shows.js');
   const { ShowStore, parseShowCommand } = await import('../src/showStore.js');
   const fs = await import('node:fs');
   const os = await import('node:os');
@@ -1809,6 +1809,25 @@ console.log('show switcher');
     assert.deepEqual(parseShowCommand(['arena']), { type: 'show:set', show: 'arena' });
     assert.equal(parseShowCommand([]), null);
     assert.equal(parseShowCommand(['xyz']), null);
+  });
+  test('show: a page opened via /show moves; a direct page never does', () => {
+    const fake = () => { const h = {}; return { h, on(n, f) { h[n] = f; }, emit(n, d) { h[n] && h[n](d); } }; };
+    const calls = [];
+    const via = fake();
+    followShow({ socket: via, params: new URLSearchParams('obs&via=show'), me: 'arena', go: (u) => calls.push(u) });
+    via.emit('show', { show: 'arena' });
+    via.emit('show', { show: 'bogus' });
+    via.emit('show', null);
+    assert.equal(calls.length, 0, 'own show, unknown show and junk do not move');
+    via.emit('show', { show: 'time' });
+    assert.deepEqual(calls, ['/show?obs=']);
+    via.emit('show', { show: 'classic' });
+    assert.equal(calls.length, 1, 'moves once per page lifetime');
+    const direct = fake();
+    const dcalls = [];
+    followShow({ socket: direct, params: new URLSearchParams('obs'), me: 'time', go: (u) => dcalls.push(u) });
+    direct.emit('show', { show: 'arena' });
+    assert.equal(dcalls.length, 0, 'a directly opened page never jumps');
   });
   const { buildMessages } = await import('../src/chatbot.js');
   test('chat bot: a classic status gets evergreen lines only', () => {

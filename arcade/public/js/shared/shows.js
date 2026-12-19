@@ -32,3 +32,19 @@ export function pageShow(pathname) {
   if (p === '/gate-classic') return 'classic';
   return 'arena';
 }
+
+// A stage page opened through /show follows the host's pick: when the server
+// says another show is picked, go back through /show (which redirects to it).
+// Pages opened directly (no via=show) never move. Moves once per page lifetime.
+export function followShow({ socket, params, me, go = (u) => location.replace(u) }) {
+  if (!socket || !params || params.get('via') !== 'show') return;
+  let moving = false;
+  socket.on('show', (msg) => {
+    const show = msg && msg.show;
+    if (moving || !SHOW_IDS.includes(show) || show === me) return;
+    moving = true;
+    const q = new URLSearchParams(params);
+    q.delete('via');
+    go('/show?' + q.toString());
+  });
+}

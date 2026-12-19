@@ -30,6 +30,7 @@ import { buildPanel } from './panel.js';
 import { setServerMode } from './sprites.js';
 import { TEXT } from './textcache.js';
 import { HyperField, HyperCube, axisColors } from './hyper.js';
+import { followShow } from './shared/shows.js';
 
 const params = new URLSearchParams(location.search);
 const serverMode = typeof window.io === 'function' && !params.has('demo');
@@ -185,6 +186,7 @@ let socket = null;
 let mock = null;
 if (serverMode) {
   socket = window.io({ query: { role: 'stage', key: params.get('key') || '' } });
+  followShow({ socket, params, me: 'arena' });
   socket.on('weights', applyWeights);
   socket.on('evt', onEvent);
   // After a server update, open game screens (LIVE Studio, OBS, the cloud
