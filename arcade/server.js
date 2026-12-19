@@ -23,6 +23,7 @@ import { Recorder, Replayer, listRecordings } from './src/recorder.js';
 import { createAvatarHandler } from './src/avatarProxy.js';
 import { Broadcaster } from './src/broadcaster.js';
 import { ChatBot } from './src/chatbot.js';
+import { gateOwnerCommand } from './src/gateCommands.js';
 import { createNormalizer } from './public/js/shared/normalizer.js';
 import { MockDriver } from './public/js/shared/mock.js';
 
@@ -201,7 +202,8 @@ const mock = new MockDriver((kind, raw) => publish(normMock.normalize(kind, raw)
 // Type these in your own TikTok chat (or as a moderator): !hh, !boss, !stagger b,
 // !limit a, !gate b, !reset, !heal a, !meteor a, !theme heaven-hell, !set atb.baseSeconds 3, !say text
 // Ascension Time (/gate): !round, !end (or !depart), !skip, !light 3 7 11, !charge 7 80,
-// !dial 7, !time THE GREAT RESTORATION, !strength 80. Never !gate: that one is the arena's.
+// !dial 7, !time THE GREAT RESTORATION, !strength 80 (charge points; parsed in src/gateCommands.js).
+// Never !gate: that one is the arena's.
 function teamArg(a) {
   const s = String(a || '').toLowerCase();
   return s === 'a' || s === 'left' || s === '1' ? 'A' : s === 'b' || s === 'right' || s === '2' ? 'B' : null;
@@ -271,47 +273,16 @@ function handleOwnerCommand(evt) {
       weights.patch(p, v === 'true' ? true : v === 'false' ? false : Number.isFinite(num) ? num : v);
       break;
     }
-    case 'round':
-      stage({ type: 'gate:round' });
-      break;
-    case 'end':
-    case 'depart':
-      stage({ type: 'gate:end' });
-      break;
-    case 'skip':
-      stage({ type: 'gate:skip' });
-      break;
-    case 'light': {
-      // up to 3 gate numbers 1-13, deduped; nothing valid = nothing happens
-      const gates = [];
-      for (const a of rest.join(' ').split(/[\s,]+/)) {
-        const n = Number(a);
-        if (Number.isInteger(n) && n >= 1 && n <= 13 && !gates.includes(n)) gates.push(n);
-        if (gates.length === 3) break;
-      }
-      if (gates.length) stage({ type: 'gate:light', gates });
-      break;
-    }
-    case 'charge': {
-      const gate = Number(rest[0]);
-      const value = Number(rest[1]);
-      if (Number.isInteger(gate) && gate >= 1 && gate <= 13 && Number.isFinite(value) && value >= 0) stage({ type: 'gate:charge', gate, value });
-      break;
-    }
-    case 'dial':
-      stage({ type: 'gate:dial', n: Number(rest[0]) || 1 });
-      break;
-    case 'time':
-      stage({ type: 'gate:time', text: rest.join(' ').slice(0, 32) });
-      break;
-    case 'strength':
-      stage({ type: 'gate:strength', value: Number(rest[0]) || 0 });
-      break;
     case 'say':
       stage({ type: 'announce', text: rest.join(' ').slice(0, 120) });
       break;
-    default:
-      return false;
+    default: {
+      // Ascension Time: !round, !end, !skip, !light, !charge, !dial, !time, !strength
+      const gc = gateOwnerCommand(cmd, rest);
+      if (gc === undefined) return false;
+      if (gc) stage(gc); // null: bad input, ignored
+      break;
+    }
   }
   console.log(`[owner] ${evt.user.uid}: ${evt.text}`);
   return true;

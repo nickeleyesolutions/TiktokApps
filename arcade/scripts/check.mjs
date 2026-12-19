@@ -1167,6 +1167,43 @@ console.log('chat bot wording');
   })();
 }
 
+// ------------------------------------------------------ owner commands (gate)
+console.log('\nowner commands');
+{
+  const { gateOwnerCommand } = await import('../src/gateCommands.js');
+  const p = (line) => {
+    const [cmd, ...rest] = line.trim().split(/\s+/);
+    return gateOwnerCommand(cmd.toLowerCase(), rest);
+  };
+  test('owner: !strength needs a finite value >= 0, else it is ignored', () => {
+    for (const bad of ['strength', 'strength max', 'strength -5', 'strength Infinity', 'strength NaN', 'strength 1e400']) assert.equal(p(bad), null, bad);
+    assert.deepEqual(p('strength 80'), { type: 'gate:strength', value: 80 });
+    assert.deepEqual(p('strength 0'), { type: 'gate:strength', value: 0 });
+    assert.deepEqual(p('strength 12.5'), { type: 'gate:strength', value: 12.5 });
+  });
+  test('owner: !charge needs a gate 1-13 and a finite value >= 0', () => {
+    for (const bad of ['charge', 'charge 7', 'charge 7 x', 'charge 7 -1', 'charge 14 80', 'charge 0 80', 'charge 2.5 80', 'charge x 80']) assert.equal(p(bad), null, bad);
+    assert.deepEqual(p('charge 7 80'), { type: 'gate:charge', gate: 7, value: 80 });
+    assert.deepEqual(p('charge 13 0'), { type: 'gate:charge', gate: 13, value: 0 });
+  });
+  test('owner: !light takes up to 3 distinct gates 1-13; nothing valid is ignored', () => {
+    assert.deepEqual(p('light 3 7 11'), { type: 'gate:light', gates: [3, 7, 11] });
+    assert.deepEqual(p('light 3 3 99 x 7'), { type: 'gate:light', gates: [3, 7] });
+    assert.deepEqual(p('light 3,7'), { type: 'gate:light', gates: [3, 7] });
+    assert.deepEqual(p('light 1 2 3 4'), { type: 'gate:light', gates: [1, 2, 3] });
+    for (const bad of ['light', 'light x', 'light 0 14 -1']) assert.equal(p(bad), null, bad);
+  });
+  test('owner: other gate commands parse; arena commands are not gate commands', () => {
+    assert.deepEqual(p('round'), { type: 'gate:round' });
+    assert.deepEqual(p('end'), { type: 'gate:end' });
+    assert.deepEqual(p('depart'), { type: 'gate:end' });
+    assert.deepEqual(p('skip'), { type: 'gate:skip' });
+    assert.deepEqual(p('dial 7'), { type: 'gate:dial', n: 7 });
+    assert.deepEqual(p('time THE GREAT RESTORATION'), { type: 'gate:time', text: 'THE GREAT RESTORATION' });
+    for (const other of ['boss', 'gate b', 'hh', 'set a 1']) assert.equal(p(other), undefined, other);
+  });
+}
+
 // ------------------------------------------------------ tiktok bridge retry policy
 console.log('tiktok bridge');
 {
