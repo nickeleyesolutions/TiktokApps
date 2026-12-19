@@ -48,6 +48,16 @@ One cycle is about 105 s: **round (90 s) → lock (3 s) → cutscene (12 s)**, t
    - 10-12 s: **top 3 helpers of the round**, ranked by `taps*a + chats*b + kos*c` **[my call on the weights]**. Coins are not part of the ranking.
    - Then the next trio lights.
 
+## Rules settled after the builder review [my calls]
+
+1. **Filler fighters (wardens).** Each lit gate keeps at least `minFighters` (default 3) on screen. Empty seats are filled by neutral warden fighters in the gate's colour with no names; a joining viewer replaces a warden. KOs on wardens earn `perKO` like any other KO, so a small room still has a fight and a reason to tap. Wardens never count as crew members: the "more fighters" tie-break, the crew counts in `status()` and the cutscene count only real viewers. A winning gate with no real members plays a short 5 s cutscene ("THE GATE OPENS, NO CREW ABOARD") and skips the helpers card.
+2. **Gift seekers always have a target.** Because wardens refill, there is normally a living enemy fighter. If none is alive at the moment of firing (everyone respawning), the seeker damage is held and applied to the next enemy fighter that spawns. Gift *value* (charge and badge) is booked at gift time, so seekers never carry the only value of a gift (hard rule 3).
+3. **Carry-over between rounds.** Crews empty at the end of every round (the winners ascend, the losers are scattered). Every viewer has a **home gate**, the last gate they picked exactly (lit or not). When a new trio lights, everyone whose home gate is in it is auto-joined and gets a "YOUR GATE IS LIT" callout; everyone else is a free agent until they type a lit number or tap. "First like in a round" means the first like while not in a crew in that round.
+4. **Actions during lock and cutscene.** No gate takes charge during those 15 s. A viewer's charge from gifts, taps and shares in that window is **banked on the viewer** and added to the crew they join in the next round (gift points still go through that gate's soft cap). Gifts still raise the badge immediately and fire their seekers as a celebration volley into the winning portal (cosmetic; their value is the banked charge and the badge). Taps during the cutscene also speed up the warp effect (cosmetic).
+5. **Charge is open-ended, no decay.** No 100 cap and no drain during a round (`decayPerSec` is removed). Bars and portal intensity are drawn relative to `chargeGoal` (a weight, "full energy"); once a gate passes it, the bars rescale to the leader. `gate:charge {gate, value}` and `!charge 7 80` set absolute points; `gate:strength {value}` and `!strength` set all lit gates. `status().lit[].charge` reports `round(100 * charge / max(chargeGoal, leaderCharge))`.
+6. **Seeker KOs count as gift charge.** A KO from a gift seeker adds `perKO` to that gate's gift pool `G`, inside the soft cap, so a big gift cannot get around `giftSoftCap` by wiping crews. Each attack and KO carries its source (`attack` or `seeker`).
+7. **Trailing crew** = lowest charge, then fewest real members, then lower gate number.
+
 ## Screen layout (720 x 1280 design units)
 
 ```
@@ -84,7 +94,7 @@ Module split:
 - **`gate/clash.js` (`Clash`, DOM-free simulation + separate draw functions):** fighters per crew (`{id, name, avatar, cls, hp, atb, x, y, alive, respawnT, kos}`), targeting across the two other crews, ATB attacks, KO resolution, respawn, reserve rotation, gift seeker volleys. **Damage and KOs are resolved by the sim on fixed timers**: an attack resolves after a fixed travel time from when it fires, regardless of where the visual projectile is. `seekers.js` is used for visuals only (its launch speed is random, `seekers.js:36`), and a full projectile pool changes nothing about outcomes (hard rules 1 and 3). Targeting: nearest living enemy fighter by position, ties broken by lower gate index then join order; no `Math.random` in any rule path. Reports KOs to rules through an env callback (`onKo(gateIdx, killerId, victimId)`).
 - **`gate/view.js` (`GateView`):** bigger portal, three charge arcs, lit seals, slam animation, cutscene, scoreboard, legend. Fighters draw through a cached sprite per fighter (port of `Battle.drawUnit`'s sprite-key pattern, `combat.js:1759-1767`) via `unitSprite`/`avatarImage`/`pixelAvatar` (`sprites.js`), not `GateView.avatar()` which re-clips every frame.
 - **`gate/main.js`:** creates `FX` and `Projectiles` (the gate page has neither today), draw order: portal back layers, fighters, projectiles, FX, portal front layers if needed, CPU bloom, HUD, `fx.drawTexts` on the HUD canvas. New perf mark `fight`. Quality ladder also lowers `fx.max` and turns off seeker smoke. New event handlers and voice lines (below).
-- **Class data:** `CLASSES`, `classFor`, `UNIT_R`, `ELITE_R`, `classChip` move out of `combat.js` into a small shared module so the gate page and Node tests do not import the arena's hyper/randonaut/crowd code **[builder call on the exact file]**. The arena imports them from there; behavior unchanged.
+- **No arena unit classes [my call]:** fighters do not get KNIGHT/MAGE/RANGER/CLERIC/ROGUE. The only class on the gate page is the coin badge (`classFor(coins, g)` in `gate/rules.js`), and it is **cosmetic**: badge colour and name, plus the elite sprite ring at ARCHANGEL and up. It never changes HP or damage. Nothing moves out of `combat.js`; `clash.js` defines its own `UNIT_R`-style constants, so the arena is not touched.
 
 ## Server, director, chat bot
 
@@ -113,9 +123,9 @@ Module split:
 
 ## Tunables (all in `DEFAULT_WEIGHTS.gate`, live ones also in `SCHEMA` Gate group)
 
-Add: `roundSeconds 90`, `litCount 3`, `lockSeconds 3`, `cutsceneSeconds 12`, `perTap`, `perChat`, `chatCooldown`, `perShare`, `perFollow`, `perKO`, `chargePerCoin`, `chargeExp`, `giftSoftCap`, `seekerSteps` (coin thresholds → seeker count), `seekerDamage`, `maxFightersPerCrew 12`, `fighterHp`, `fighterDamage`, `attackSeconds`, `respawnSeconds`, `helperWeights {taps, chats, kos}`. Starting values are a **[builder call]**, tuned so that in the headless sim a crew of 8 active tappers and chatters beats a crew whose only input is one 1,000-coin gift.
+Add: `minFighters 3`, `chargeGoal`, `roundSeconds 90`, `litCount 3`, `lockSeconds 3`, `cutsceneSeconds 12`, `perTap`, `perChat`, `chatCooldown`, `perShare`, `perFollow`, `perKO`, `chargePerCoin`, `chargeExp`, `giftSoftCap`, `seekerSteps` (coin thresholds → seeker count), `seekerDamage`, `maxFightersPerCrew 12`, `fighterHp`, `fighterDamage`, `attackSeconds`, `respawnSeconds`, `helperWeights {taps, chats, kos}`. Starting values are a **[builder call]**, tuned so that in the headless sim a crew of 8 active tappers and chatters beats a crew whose only input is one 1,000-coin gift.
 
-Remove from defaults and SCHEMA: `firstDepart, departEvery, dialSeconds, openSeconds, standbyOpenSeconds, closeSeconds, charter, charterSeconds, tiers, capacity, maxLine, seats`, and rename `strengthPerCoin/strengthExp` to `chargePerCoin/chargeExp`. Keep `title, timeZone, timeMessage, motto, mottoRef, portrait, portraitName, classes, syncTimes, syncMul, voice, gates`.
+Remove from defaults and SCHEMA: `firstDepart, departEvery, dialSeconds, openSeconds, standbyOpenSeconds, closeSeconds, charter, charterSeconds, tiers, capacity, maxLine, seats`, and rename `strengthPerCoin/strengthExp` to `chargePerCoin/chargeExp`. Keep `title, timeZone, timeMessage, motto, mottoRef, portrait, portraitName, classes, syncTimes, syncMul, voice, gates`. Remove `decayPerSec` too.
 
 ## Tests (`npm run check`)
 
@@ -124,6 +134,10 @@ The current gate tests (`check.mjs:361-627`) mostly cover the line/charter/depar
 - the lit trio rotates through all 13 gates; `gate:light` / `gate:dial` do not repeat a gate in back-to-back trios;
 - exact picks join or switch, loose words do not; unlit picks are remembered and auto-join when the gate lights;
 - a first like joins the trailing crew with the stated tie-break; later likes only charge;
+- wardens keep each lit gate at `minFighters`, are replaced by joiners, and are not counted as members;
+- home gates auto-join when their gate lights; crews empty at round end;
+- gifts, taps and shares during lock/cutscene are banked on the viewer and land in their next crew;
+- seeker KOs go into the gift pool, so a single huge gift still loses to the free-action tuning target;
 - the same gift sequence, split into different packets, gives the same charge and the same seekers;
 - gift charge soft cap: an active free-action crew can beat a single large gift (the tuning target above);
 - KOs credit the killer's crew; the fight is deterministic (same inputs → same KOs → same winner);
