@@ -316,29 +316,47 @@ bash ~/TiktokApps/arcade/deploy/update.sh
 
 Settings, uploads, hall of fame and recordings stay in place either way.
 
-## Gate Terminal (second show format)
+## Gate Terminal: Ascension Time (second show format)
 
 Same server, same director, a different page. In TikTok LIVE Studio, edit the
 Link source and change the address ending from `/?obs&lite` to
 `/gate?obs&lite`. Change it back to show the arena again. No restart needed.
 
-- Viewers type 1 to 13 (or a destination word like ORION or MARS) to pick a gate.
-- Any gift puts them in the boarding line with an on-screen pass; bigger or
-  repeated gifts move the pass up a class. ARCHANGEL and up board first; an
-  ARK COMMANDER charters their gate: it departs next with every seat open (a
-  second ARK COMMANDER waits for the first charter to leave). The director's
-  "Ark charter" toggle turns this off.
-- Taps, shares, follows and gifts charge the portal; strength sets how many
-  seats each departure has.
-- Guardian hologram: upload the picture under "Soundtrack & backdrops", then
-  pick it in the director's Gate Terminal card.
-- Owner chat commands: `!depart`, `!dial 7` (priority dial, shown as PRIORITY, not as a charter), `!time YOUR MESSAGE`, `!strength 80`.
+- The show runs in 90 s rounds. Each round lights 3 gates (they rotate
+  through all 13). Viewers join a lit gate's crew by typing its number (or a
+  destination word like ORION or MARS). A tap, share or gift from someone in
+  no crew joins the crew that is behind. Typing a gate that is not lit
+  remembers it: that viewer joins automatically when it lights.
+- Crews fight on screen. Taps, chat, shares, follows and knockouts charge
+  the crew's gate; gifts launch seekers and charge it too, with a soft cap per
+  round so free actions can always catch up. When the timer hits 0 the
+  leading gate locks in, the others slam shut, and a 12 s cutscene shows the
+  winning crew and its top helpers. Wardens keep the fight going in an empty
+  room.
+- Badges (PILGRIM up to ARK COMMANDER) grow with a viewer's gifts and are
+  only a look; they change nothing in the round.
+- Guardian hologram: upload the picture with "Upload picture or song" in the
+  director's Ascension Time card (or under "Soundtrack & backdrops"), then
+  pick it in the Ascension Time card's hologram menu.
+- Director buttons in the Ascension Time card: "Start round now", "End round
+  now", "Skip cutscene", "Clear crews" (asks first), "Light gates" (type up
+  to 3 numbers, e.g. `3 7 11`, for the next round), "Set time message", "Set
+  show name", and test events ("Viewer joins a lit gate", "500 taps",
+  "Share", Rose, Galaxy, Lion) to try everything without going live.
+- Owner chat commands: `!round` (start a round), `!end` or `!depart` (lock
+  the round now), `!skip` (skip the cutscene), `!light 3 7 11` (next round's
+  gates), `!charge 7 80` (set lit gate 7's charge), `!dial 7` (gate 7 lights
+  next round), `!time YOUR MESSAGE`, `!strength 80` (set every lit gate's
+  charge). `!gate` stays the arena's command.
 - `/gate?preview` (the director's Preview button) watches the show without reporting numbers back, so it never fights the LIVE Studio page.
-- Director buttons in the Gate Terminal card test everything without going live.
 
 ## Troubleshooting
 
 - `curl -s localhost:3000/api/health` on the VM: `bridge.status`, `broadcast.status`, `stage.fps`.
+  With the gate page open, `gate` shows `fps`, `res`, `cpuMs`, `quality`,
+  `phase` (round, lock or cutscene), `round`, `t` (seconds left in the
+  phase), `lit` (gate numbers), `leader`, `fighters` (crew members on the lit
+  gates) and `seenSecondsAgo`; it is `null` until a gate page has reported.
 - Logs: `journalctl -u arena-server -f`
 - Go live panel says `reconnecting` with "Connection refused" or "I/O error":
   the key is stale or the LIVE is not started. Get a fresh key from LIVE
