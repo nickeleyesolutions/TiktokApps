@@ -69,7 +69,13 @@ export class GateView {
     this.motes = [];
     this.moteBatch = new Map(); // colour -> Path2D per alpha step, rebuilt each frame
     this.mouths = new Map(); // gi -> { o: open 0..1, s: s since slam (-1 = none), l: s since lock (-1) }
-    this.fighters = []; // last drawn roster (clash.clear() swaps the array, this keeps the old one for slam)
+    // the winning crew through the lock: the fighters from the lock event's
+    // snapshot (taken before clash.clear()), drifting toward the portal
+    this.held = []; // [{ f, x0, y0 }]
+    this.heldView = { fighters: [] }; // clash-shaped, for drawFighters
+    this.lockT = 0;
+    this.warpBoost = 0; // taps in lock and cutscene: decays, cosmetic only
+    this.warpT = 0; // warp streak clock, runs faster with the boost
     this.lit = [];
     this.cs = null; // cutscene: { result, gi, x0, y0, n, extra, arrived }
     this.lockGi = -1;
@@ -119,6 +125,13 @@ export class GateView {
     for (const gi of lit || []) this.mouths.set(gi, { o: 0, s: -1, l: -1 });
     this.cs = null;
     this.lockGi = -1;
+    this.held = [];
+    this.heldView.fighters = [];
+  }
+
+  // Taps in lock and cutscene speed up the portal spin and the warp (bounded).
+  boostWarp(k) {
+    if (k > 0) this.warpBoost = Math.min(2, this.warpBoost + k);
   }
 
   mouth(gi) {
@@ -132,10 +145,14 @@ export class GateView {
     return STATIONS[(i < 0 ? 0 : i) % STATIONS.length];
   }
 
-  // The winner locks: its mouth flares and a ring rolls off the portal.
-  lock(gi, color) {
+  // The winner locks: its mouth flares and a ring rolls off the portal. Its
+  // fighters (from roster, the lock snapshot) stay on screen through the lock.
+  lock(gi, color, roster) {
     const col = color || '#ffffff';
     this.lockGi = gi;
+    this.lockT = 0;
+    this.held = (Array.isArray(roster) ? roster : []).filter((f) => f.gi === gi).map((f) => ({ f, x0: f.x, y0: f.y }));
+    this.heldView.fighters = this.held.map((h) => h.f);
     this.mouth(gi).l = 0;
     this.burst = 1;
     this.burstCol = col;
@@ -147,8 +164,8 @@ export class GateView {
   }
 
   // A losing gate slams shut: the mouth collapses, a shockwave rolls out and
-  // its fighters burst into motes that are pulled into the portal.
-  slam(gi, color) {
+  // its fighters (from roster, the lock snapshot) burst into motes pulled into the portal.
+  slam(gi, color, roster) {
     const col = color || '#ffffff';
     const m = this.mouth(gi);
     m.s = 0;
@@ -158,14 +175,23 @@ export class GateView {
       this.fx.ring(st.x, st.y, '#ffffff', 6, 110, 0.5, 4);
       this.fx.burst(st.x, st.y, col, 28, 340, 5, 0.6);
     }
-    for (const f of this.fighters) {
+    for (const f of Array.isArray(roster) ? roster : []) {
       if (f.gi !== gi) continue;
       for (let k = 0; k < 10; k++) this.mote(col, f.x, f.y, true);
     }
   }
 
+  // The winners drawn through the lock (main.js passes this to drawFighters), or null.
+  lockCrew(gt) {
+    return gt.phase === 'lock' && this.held.length ? this.heldView : null;
+  }
+
   // Cutscene beats are timed from gt.t in drawWorld; this keeps the result.
   cutscene(result) {
+    // the winners held through the lock go into the portal as motes
+    for (const h of this.held) for (let k = 0; k < 4; k++) this.mote(this.burstCol, h.f.x, h.f.y, true);
+    this.held = [];
+    this.heldView.fighters = [];
     if (!result) return;
     const st = this.station(result.gate);
     const n = Array.isArray(result.members) ? Math.min(24, result.members.length) : 0;
@@ -394,7 +420,6 @@ export class GateView {
     const gw = w.gate;
     const gates = gt.gates;
     const phase = gt.phase;
-    this.fighters = gt.clash.fighters;
     this.lit = gt.lit;
     if (phase === 'round' && this.cs) this.cs = null;
     const cut = this.cutClock(gt, gw);
@@ -414,8 +439,21 @@ export class GateView {
     const eq = Math.round(e1 * 32) / 32;
     const col = phase === 'round' ? mix(BASE, leadCol, 0.25 + 0.65 * eq) : leadCol;
 
+    // the winners drift toward the portal through the lock (positions on the
+    // snapshot copies only; the sim has already cleared them)
+    if (phase === 'lock' && this.held.length) {
+      this.lockT += dt;
+      const u = easeInOutCubic(clamp(this.lockT / Math.max(0.1, Number(gw.lockSeconds) || 3), 0, 1)) * 0.6;
+      for (const h of this.held) {
+        h.f.x = h.x0 + (GX - h.x0) * u;
+        h.f.y = h.y0 + (GY - h.y0) * u;
+      }
+    }
+    this.warpBoost *= Math.exp(-1.5 * dt);
+    const boost = phase === 'round' ? 0 : this.warpBoost;
     const warp = cut ? cut.warp : 0;
-    this.rot += dt * (0.06 + 0.45 * energy + warp * 5);
+    this.warpT += dt * (1 + 1.5 * boost);
+    this.rot += dt * (0.06 + 0.45 * energy + warp * 5 + boost * 1.5);
     this.sigRot += dt * (0.01 + 0.03 * energy);
     const sc = cut ? cut.scale : 1;
     // light pillar behind the gate, grows with energy
@@ -552,7 +590,9 @@ export class GateView {
       ctx.fill();
       ctx.restore();
     }
-    if (warp > 0) this.drawWarp(ctx, time, leadCol, warp);
+    // taps in the cutscene also show faint warp streaks outside the warp beat
+    const wk = Math.max(warp, cut ? Math.min(0.4, boost * 0.3) : 0);
+    if (wk > 0.01) this.drawWarp(ctx, this.warpT, leadCol, wk);
     ctx.restore(); // portal scale
 
     this.drawMouths(ctx, gt, time, dt, cut);
@@ -994,6 +1034,7 @@ export class GateView {
     if (gw.motto) items.push(`"${gw.motto}"  ${gw.mottoRef || ''}`.trim());
     items.push('TYPE A LIT GATE NUMBER TO JOIN ITS CREW');
     items.push("TAP TO JOIN THE CREW THAT'S BEHIND");
+    items.push('TAPS, CHAT AND SHARES CHARGE YOUR GATE');
     const l = gt.last;
     if (l && !l.empty && l.dest) items.push(`ROUND ${l.round}: CREW OF ${l.fighters} ASCENDED TO ${l.dest}`);
     if (gt.ascended > 0) items.push(`${gt.ascended} CREW MEMBERS HAVE ASCENDED`);
@@ -1243,14 +1284,16 @@ export class GateView {
     const lit = gt.lit.map((gi) => gi + 1).join(' · ');
     const rows = [
       ['pick', `TYPE ${lit}`, ['= JOIN A CREW']],
-      ['tap', 'TAP', ['= JOIN THE CREW', "THAT'S BEHIND"]],
+      ['tap', 'TAP', ['= JOIN THE CREW', "THAT'S BEHIND", '+ CHARGE']],
       ['share', 'SHARE', ['= BIG CHARGE']],
       ['gift', 'GIFT', ['= SEEKERS + BADGE']],
     ];
+    // 30 + 6 + rows (11 lines of LH, GAP after each row) + 5 ladder rows = 293 <= 295
     const LH = 16;
-    const LAD = 19;
+    const LAD = 17;
+    const GAP = 3;
     let h = 30 + 6;
-    for (const r of rows) h += (1 + r[2].length) * LH + 4;
+    for (const r of rows) h += (1 + r[2].length) * LH + GAP;
     h += Math.min(th.length, CLASS_NAMES.length) * LAD;
     this.glass(ctx, x, y, w, h, 12, 'rgba(255,211,74,0.45)', 'rgba(8,8,26,0.8)');
     const inner = w - 24;
@@ -1266,7 +1309,7 @@ export class GateView {
       }
       this.fit(ctx, [[big, SANS(900, 15), 15, '#ffffff']], x + 12, yy + LH / 2, inner);
       for (let i = 0; i < small.length; i++) this.fit(ctx, [[small[i], SANS(700, 14), 14, '#b9c4f0']], x + 12, yy + LH * (i + 1.5), inner);
-      yy += rh + 4;
+      yy += rh + GAP;
     }
     // badge ladder: name and the session coins where it starts (badge only)
     for (let i = 0; i < th.length && i < CLASS_NAMES.length; i++) {

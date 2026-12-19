@@ -134,6 +134,13 @@ const gt = new GateTerminal({
     charge: (gi, pts, src) => {
       if (src === 'tap' || src === 'share') view.pulse(src);
     },
+    // lock / cutscene: the action is banked for the next round; taps and shares
+    // still flash their row and speed up the portal spin and warp (cosmetic, bounded)
+    banked: (v, pts, src) => {
+      if (src !== 'tap' && src !== 'share') return;
+      view.pulse(src);
+      view.boostWarp(src === 'share' ? 0.6 : 0.15);
+    },
     join: (m, gi, how) => {
       if (sound()) sfx.play('join');
       view.pulse('row' + gi);
@@ -185,14 +192,14 @@ const gt = new GateTerminal({
         proj.seeker(x, 900, -Math.PI / 2 + rand(-0.6, 0.6), PORTAL, 0, null, col, { delay: i * 0.04, launch: rand(220, 360), speed: 900, turn: 6, ignition: 0.15 });
       }
     },
-    lock: (winner) => {
+    lock: (winner, losers, roster) => {
       proj.clear();
       slamN = 0;
-      view.lock(winner, gateColor(winner));
+      view.lock(winner, gateColor(winner), roster);
       say(`Gate ${winner + 1} locks in.`, 3);
     },
-    slam: (gi) => {
-      view.slam(gi, gateColor(gi));
+    slam: (gi, roster) => {
+      view.slam(gi, gateColor(gi), roster);
       // low impact per losing gate, a beat apart
       if (sound()) {
         const d = 0.14 * slamN++;
@@ -501,6 +508,8 @@ function frame(now) {
   const worldMs = t0 - t1;
   indexFighters();
   drawFighters(wctx, gt.clash, gt.gates, S, time, { kosOf });
+  const held = view.lockCrew(gt); // the winning crew through the lock (the clash is already cleared)
+  if (held) drawFighters(wctx, held, gt.gates, S, time, { kosOf });
   proj.maxActive = Math.max(50, Number(weights.seekers.maxActive) || 700);
   proj.update(dt, proxy, fx, !!weights.seekers.smoke && quality.level < 1);
   proj.draw(wctx);
