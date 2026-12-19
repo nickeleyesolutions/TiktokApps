@@ -1204,6 +1204,42 @@ console.log('\nowner commands');
   });
 }
 
+// ------------------------------------------------------ weights file migration
+console.log('\nweights store');
+{
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { WeightsStore } = await import('../src/weightsStore.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'weights-'));
+  const load = (obj) => {
+    const f = path.join(dir, Math.random().toString(36).slice(2) + '.json');
+    fs.writeFileSync(f, JSON.stringify(obj));
+    const s = new WeightsStore(f, { log: false });
+    s.close();
+    return { s, disk: JSON.parse(fs.readFileSync(f, 'utf8')) };
+  };
+  test('weights: an old gate block is migrated once (legacy keys and old perShare/perFollow dropped)', () => {
+    const { s, disk } = load({ gate: { perShare: 2, perFollow: 3, tiers: [0, 20, 45, 70, 95], capacity: [3, 5, 8, 12, 40], strengthPerCoin: 1.2, perLike: 0.01, decayPerSec: 0.25, charter: true, perTap: 0.5, title: 'MY SHOW' }, bot: { chat: true } });
+    assert.equal(s.data.gate.perShare, DEFAULT_WEIGHTS.gate.perShare);
+    assert.equal(s.data.gate.perFollow, DEFAULT_WEIGHTS.gate.perFollow);
+    assert.equal(s.data.gate.perTap, 0.5, 'other gate tuning survives');
+    assert.equal(s.data.gate.title, 'MY SHOW');
+    assert.equal(s.data.bot.chat, true);
+    for (const k of ['tiers', 'capacity', 'strengthPerCoin', 'perLike', 'decayPerSec', 'charter']) {
+      assert.ok(!(k in s.data.gate), k);
+      assert.ok(!(k in disk.gate), k + ' on disk');
+    }
+    assert.equal(disk.gate.perShare, DEFAULT_WEIGHTS.gate.perShare, 'saved');
+  });
+  test('weights: a gate block without legacy keys is left alone', () => {
+    const { s } = load({ gate: { perShare: 20, perFollow: 1 } });
+    assert.equal(s.data.gate.perShare, 20);
+    assert.equal(s.data.gate.perFollow, 1);
+  });
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
 // ------------------------------------------------------ tiktok bridge retry policy
 console.log('tiktok bridge');
 {
