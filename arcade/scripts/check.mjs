@@ -1234,7 +1234,6 @@ console.log('\nowner commands');
 }
 
 // ------------------------------------------------------ ascension classic rules (the old portal)
-// ------------------------------------------------------ gate terminal rules
 console.log('gate classic');
 {
   const { GateTerminal, classFor, tierFor, syncLabel } = await import('../public/js/gate-classic/rules.js');
@@ -1761,10 +1760,23 @@ console.log('tiktok bridge');
 console.log('show switcher');
 {
   const { SHOWS, SHOW_IDS, showId, showUrl, pageShow, followShow, showLinks, switchConfirmText } = await import('../public/js/shared/shows.js');
-  const { ShowStore, parseShowCommand } = await import('../src/showStore.js');
+  const { ShowStore, parseShowCommand, pickLiveStatus } = await import('../src/showStore.js');
   const fs = await import('node:fs');
   const os = await import('node:os');
   const pathMod = await import('node:path');
+  test('show: chat bot status follows the pick when fresh, else falls back', () => {
+    const now = 100000;
+    const A = { s: 'A', at: now - 1000 };
+    const G = { s: 'G', at: now - 500 };
+    const C = { s: 'C', at: now - 2000 };
+    assert.equal(pickLiveStatus('time', { arena: A, gate: G, classic: C }, now), 'G');
+    assert.equal(pickLiveStatus('classic', { arena: A, gate: G, classic: C }, now), 'C');
+    const staleC = { s: 'C', at: now - 9000 };
+    assert.equal(pickLiveStatus('classic', { arena: A, gate: G, classic: staleC }, now), 'G');
+    assert.equal(pickLiveStatus('time', { arena: A, gate: { s: 'G', at: now - 9000 }, classic: staleC }, now), 'A');
+    assert.equal(pickLiveStatus('arena', { arena: A, gate: G, classic: C }, now), 'A');
+    assert.equal(pickLiveStatus('arena', { arena: { s: 'A', at: now - 9000 }, gate: G, classic: C }, now), 'G');
+  });
   test('show: table has the three shows in order', () => {
     assert.deepEqual(SHOW_IDS, ['arena', 'time', 'classic']);
     assert.equal(SHOWS.classic.path, '/gate-classic');

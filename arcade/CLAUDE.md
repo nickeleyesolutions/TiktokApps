@@ -139,9 +139,9 @@ Design: `docs/superpowers/specs/2026-12-19-ascension-crew-clash-design.md`.
 ## Show switcher (/show)
 
 Three shows share one server and one director: `arena` (`/`), `time` (Ascension Time, `/gate`), `classic` (Ascension Classic, `/gate-classic`). The table is `public/js/shared/shows.js` (`SHOWS`, `SHOW_IDS`, `showUrl`, `followShow`, `showLinks`, `switchConfirmText`). The host's pick is stored in `config/show.json` (gitignored; missing, corrupt or unknown means `arena`) by `src/showStore.js`.
-- `/show` redirects to the picked page, keeping every query parameter and adding `via=show` once. LIVE Studio's Link source (and the VM broadcaster) point at `/show?obs&lite` once, and the pick decides what it shows.
+- `/show` redirects to the picked page, keeping every query parameter and adding `via=show` once. LIVE Studio's Link source points at `/show?obs&lite` and the VM broadcaster at `/show?obs`, and the pick decides what they show. Whether LIVE Studio follows the page's navigation is unverified: check once on a test stream, and if it does not follow, paste the show's direct link into the Link source instead.
 - The server sends a `show` socket event to stages and directors on connect and after each change. A page opened through `/show` (`via=show`) calls `followShow` and goes back through `/show` when the pick is not itself; a page opened directly never moves.
-- Switch from the director's Show card (socket `show:set`; asks `Switch the stream to <label> now?` only while the broadcast status is `live` or `starting`) or from owner chat `!show arena|time|classic`. No bash, git or restart is involved.
+- Switch from the director's Show card (socket `show:set`; asks `Switch the stream to <label> now?` only while the VM stream (Go live panel) is `live` or `starting`; from LIVE Studio there is no confirm) or from owner chat `!show arena|time|classic`. No bash, git or restart is involved.
 - The Show card also lists copyable links: Stream (`/show?obs&lite`) and one direct link per show. They never contain the director key.
 
 ## Ascension Classic (/gate-classic)

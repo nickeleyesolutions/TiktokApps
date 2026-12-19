@@ -36,6 +36,19 @@ export class ShowStore {
 
 // Owner chat "!show <word>": the words after the command to a stage command, or
 // null for no word or an unknown one. The owner check is done by the caller.
+// Which status the chat bot talks about: the one for the current pick when it
+// reported within maxAge ms, else whichever of gate/classic reported most
+// recently within maxAge, else the arena. Each arg is {s, at} (s may be null).
+export function pickLiveStatus(pick, { arena, gate, classic }, now, maxAge = 5000) {
+  const fresh = (x) => x && x.s && now - x.at < maxAge;
+  const byPick = pick === 'time' ? gate : pick === 'classic' ? classic : arena;
+  if (fresh(byPick)) return byPick.s;
+  const gateOn = fresh(gate);
+  const classicOn = fresh(classic);
+  if (gateOn && classicOn) return classic.at > gate.at ? classic.s : gate.s;
+  return classicOn ? classic.s : gateOn ? gate.s : arena.s;
+}
+
 export function parseShowCommand(rest = []) {
   const show = showId(rest[0]);
   return show ? { type: 'show:set', show } : null;

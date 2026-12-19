@@ -319,7 +319,7 @@ bash ~/TiktokApps/arcade/deploy/update.sh
 
 Settings, uploads, hall of fame and recordings stay in place either way.
 
-## Gate Terminal: Ascension Time (second show format)
+## Shows: Ascension Time, Ascension Classic and the show switcher
 
 Same server, same director, a different page. Choose the show from the
 director's **Show** card (Arena, Ascension Time or Ascension Classic). No
@@ -327,11 +327,16 @@ restart and no bash needed to switch.
 
 One-time setup: in TikTok LIVE Studio (and for the VM broadcaster) set the Link
 source to the **Stream** link on the Show card, which ends in `/show?obs&lite`.
-That address always shows whichever show is picked, so you never edit it again.
+That address shows whichever show is picked, so you should not need to edit it
+again. Check once on a test stream that LIVE Studio follows a switch (whether it
+follows the page's navigation is unverified); if it does not, paste the show's
+direct link into the Link source instead. The VM broadcaster uses `/show?obs`.
 The card also has Copy buttons for each show's direct link (`/?obs&lite`,
 `/gate?obs&lite`, `/gate-classic?obs&lite`), for a Link source you want pinned
-to one show. Switching while live asks to confirm, and the stream changes
-within a few seconds.
+to one show. The confirm ("Switch the stream to <show> now?") appears only while
+the VM stream (Go live panel) is live or starting; from LIVE Studio there is no
+confirm. After a switch, the stream should follow within a few seconds once
+LIVE Studio follows the page's navigation (see the check above).
 
 Installing this update (the Show card and Ascension Classic) needs one
 `update.sh` run on the VM, after a stream, not during one. After that,

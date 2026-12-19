@@ -72,6 +72,10 @@ for (const id of SHOW_IDS) {
   b.textContent = SHOWS[id].label;
   b.onclick = () => {
     if (id === pickedShow) return;
+    if (!socket.connected) {
+      $('showMeta').textContent = 'Not connected, try again';
+      return;
+    }
     const q = switchConfirmText(bcastStatus, id);
     if (q && !confirm(q)) return;
     socket.emit('show:set', { show: id });

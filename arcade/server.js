@@ -24,7 +24,7 @@ import { createAvatarHandler } from './src/avatarProxy.js';
 import { Broadcaster } from './src/broadcaster.js';
 import { ChatBot } from './src/chatbot.js';
 import { gateOwnerCommand } from './src/gateCommands.js';
-import { ShowStore, parseShowCommand } from './src/showStore.js';
+import { ShowStore, parseShowCommand, pickLiveStatus } from './src/showStore.js';
 import { showUrl } from './public/js/shared/shows.js';
 import { createNormalizer } from './public/js/shared/normalizer.js';
 import { MockDriver } from './public/js/shared/mock.js';
@@ -140,15 +140,14 @@ let lastGate = null; // gate terminal stage (/gate)
 let lastGateAt = 0;
 let lastClassic = null; // Ascension Classic stage (/gate-classic)
 let lastClassicAt = 0;
-// The status the chat bot talks about: whichever page reported most recently
-// within 5 s (Ascension Time or Classic), else the arena.
-const liveStatus = () => {
-  const now = Date.now();
-  const gateOn = lastGate && now - lastGateAt < 5000;
-  const classicOn = lastClassic && now - lastClassicAt < 5000;
-  if (gateOn && classicOn) return lastClassicAt > lastGateAt ? lastClassic : lastGate;
-  return classicOn ? lastClassic : gateOn ? lastGate : lastStatus;
-};
+// The status the chat bot talks about: the picked show's page when it reported
+// within 5 s, else whichever page reported most recently, else the arena.
+const liveStatus = () =>
+  pickLiveStatus(
+    showStore.get(),
+    { arena: { s: lastStatus, at: lastStatusAt }, gate: { s: lastGate, at: lastGateAt }, classic: { s: lastClassic, at: lastClassicAt } },
+    Date.now(),
+  );
 
 // Pick the show: save it and tell every stage and director.
 function setShow(id) {
