@@ -1,43 +1,51 @@
 // Gate Terminal renderer. Two layers, like the arena:
-//   world (2D, gets a soft CPU bloom): sky, sigil, floor, ring, event horizon, hologram, motes
-//   hud   (2D, crisp): ticker, clock, departure board, lounge, legend, boarding passes, walkers
+//   world (2D, gets a soft CPU bloom): sky, sigil, floor, ring, event horizon, hologram,
+//     charge arcs, station mouths, slam / lock / cutscene beats, motes
+//   hud   (2D, crisp): ticker, clock, banners, legend
+// Fighters (fighters.js), projectiles and FX are drawn by main.js between them.
 // All coordinates are 720 x 1280 design units. Safe zones (see CLAUDE.md):
 // TikTok header y 0-96, chat x 0-470 from y 860, buttons x 632+ from y 640, bottom bar y 1190+.
-import { W, H, TAU, clamp, rgba, easeOutBack, easeOutCubic, roundRectPath, fmt } from '../util.js';
+import { W, H, TAU, clamp, rgba, mix, easeOutBack, easeOutCubic, easeInOutCubic, roundRectPath } from '../util.js';
 import { TEXT } from '../textcache.js';
-import { avatarImage, pixelAvatar } from '../sprites.js';
 import { glyphCanvas, GLYPH_COUNT } from './glyphs.js';
-import { CLASS_NAMES, CLASS_COLORS, TIER_NAMES, TIER_COLORS, clockParts } from './rules.js';
+import { CLASS_COLORS, clockParts } from './rules.js';
+import { STATIONS } from './clash.js';
+import { memberSprite, MEMBER_HALF } from './fighters.js';
 
 export const GX = 360;
-export const GY = 596;
-export const R = 132; // ring radius (seal circle)
-const HR = R - 22; // event horizon radius
+export const GY = 610;
+export const R = 190; // ring radius (seal circle)
+export const HR = 168; // event horizon radius
+const MOUTH_R = 34; // station mouth ring
+const ARC_R = R + 30; // charge arcs
+const ARC_SPAN = (58 * Math.PI) / 180; // max length of one gate's charge arc
+const ARC_START = (16 * Math.PI) / 180; // arc starts this far clockwise past its station
+const ST_ANG = STATIONS.map((s) => Math.atan2(s.y - GY, s.x - GX));
+const BASE = '#41e2ff'; // horizon colour with no leader
 const ORB = (wt, px) => `${wt} ${px}px Orbitron, system-ui, sans-serif`;
 const SANS = (wt, px) => `${wt} ${px}px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
-const SEAT_Y = 824;
 const LEG = { x: 476, y: 872, w: 156 };
-const short = (s, n) => (s.length > n ? s.slice(0, n - 1) + '.' : s);
 const clock = (t) => {
   const s = Math.ceil(Math.max(0, t));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 };
+const ramp = (t, a, b) => clamp((t - a) / (b - a), 0, 1);
 
 export class GateView {
-  constructor() {
-    this.cards = [];
-    this.card = null;
+  constructor(fx = null) {
+    this.fx = fx; // shared FX pool (main.js), for shockwave rings
     this.banners = [];
     this.flash = Object.create(null);
     this.motes = [];
-    this.walkers = [];
-    this.seatOf = new Map();
-    this.sealPop = new Float32Array(32);
+    this.mouths = new Map(); // gi -> { o: open 0..1, s: s since slam (-1 = none), l: s since lock (-1) }
+    this.fighters = []; // last drawn roster (clash.clear() swaps the array, this keeps the old one for slam)
+    this.lit = [];
+    this.cs = null; // cutscene: { result, gi, x0, y0, n, extra, arrived }
+    this.lockGi = -1;
     this.burst = 0;
+    this.burstCol = '#ffffff';
     this.rot = 0;
-    this.page = 0;
-    this.pageT = 0;
-    this.flip = 1;
+    this.sigRot = 0;
     this.bg = null;
     this.bgKey = '';
     this.portrait = null;
@@ -61,28 +69,6 @@ export class GateView {
   }
 
   // ------------------------------------------------------------ events
-  ticket(p, upgraded, seat) {
-    const existing = this.cards.find((c) => c.p.id === p.id);
-    if (existing) {
-      existing.upgraded = existing.upgraded || upgraded;
-      existing.cls = p.cls;
-      return;
-    }
-    if (this.card && this.card.p.id === p.id) {
-      this.card.cls = p.cls;
-      this.card.upgraded = this.card.upgraded || upgraded;
-      this.card.t = Math.min(this.card.t, 0.5);
-      return;
-    }
-    this.cards.push({ p, cls: p.cls, upgraded, seat, t: 0 });
-    if (this.cards.length > 12) {
-      // over the cap: drop the lowest class waiting (oldest among ties), never a bigger pass
-      let k = 0;
-      for (let i = 1; i < this.cards.length; i++) if (this.cards[i].cls < this.cards[k].cls) k = i;
-      this.cards.splice(k, 1);
-    }
-  }
-
   banner(text, sub, color, dur = 2.6) {
     this.banners.push({ text, sub: sub || '', color: color || '#ffffff', t: 0, dur });
     if (this.banners.length > 4) this.banners.shift();
@@ -92,35 +78,91 @@ export class GateView {
     this.flash[key] = 1;
   }
 
-  seal(i) {
-    this.sealPop[i] = 1;
+  // A new trio lit: mouths open from nothing.
+  round(lit) {
+    this.mouths.clear();
+    for (const gi of lit || []) this.mouths.set(gi, { o: 0, s: -1, l: -1 });
+    this.cs = null;
+    this.lockGi = -1;
   }
 
-  open(d, gates) {
+  mouth(gi) {
+    let m = this.mouths.get(gi);
+    if (!m) this.mouths.set(gi, (m = { o: 1, s: -1, l: -1 }));
+    return m;
+  }
+
+  station(gi) {
+    const i = this.lit.indexOf(gi);
+    return STATIONS[(i < 0 ? 0 : i) % STATIONS.length];
+  }
+
+  // The winner locks: its mouth flares and a ring rolls off the portal.
+  lock(gi, color) {
+    const col = color || '#ffffff';
+    this.lockGi = gi;
+    this.mouth(gi).l = 0;
     this.burst = 1;
-    this.walkers = d.passengers.map((p, i) => {
-      const s = this.seatOf.get(p.id) || { x: 700, y: SEAT_Y };
-      return { p, x0: s.x, y0: s.y, t: -0.5 - i * 0.32 };
-    });
-    const g = gates[d.gate];
-    for (let i = 0; i < 40; i++) this.mote(g.color, 1.6);
+    this.burstCol = col;
+    const st = this.station(gi);
+    if (this.fx) {
+      this.fx.ring(st.x, st.y, col, MOUTH_R, MOUTH_R + 70, 0.6, 5);
+      this.fx.ring(GX, GY, col, HR * 0.5, R + 70, 0.9, 8);
+    }
   }
 
-  // someone who joined while the gate was open walks straight in from the end of the lounge
-  boardLate(p) {
-    this.walkers.push({ p, x0: 600, y0: SEAT_Y - 16, t: 0 });
+  // A losing gate slams shut: the mouth collapses, a shockwave rolls out and
+  // its fighters burst into motes that are pulled into the portal.
+  slam(gi, color) {
+    const col = color || '#ffffff';
+    const m = this.mouth(gi);
+    m.s = 0;
+    const st = this.station(gi);
+    if (this.fx) {
+      this.fx.ring(st.x, st.y, col, 10, 230, 1.3, 8);
+      this.fx.ring(st.x, st.y, '#ffffff', 6, 110, 0.5, 4);
+      this.fx.burst(st.x, st.y, col, 28, 340, 5, 0.6);
+    }
+    for (const f of this.fighters) {
+      if (f.gi !== gi) continue;
+      for (let k = 0; k < 10; k++) this.mote(col, f.x, f.y, true);
+    }
   }
 
-  mote(color, speed = 1) {
-    if (this.motes.length > 220) return;
-    const a = Math.random() * TAU;
-    const r = Math.random() * HR * 0.9;
-    this.motes.push({ x: GX + Math.cos(a) * r, y: GY + Math.sin(a) * r, vx: Math.cos(a) * 40 * speed, vy: Math.sin(a) * 40 * speed - 20, life: 1.2 + Math.random() * 1.2, t: 0, color });
+  // Cutscene beats are timed from gt.t in drawWorld; this keeps the result.
+  cutscene(result) {
+    if (!result) return;
+    const st = this.station(result.gate);
+    const n = Array.isArray(result.members) ? Math.min(24, result.members.length) : 0;
+    this.cs = { result, gi: result.gate, x0: st.x, y0: st.y, n, extra: Math.max(0, (result.fighters | 0) - n), arrived: new Uint8Array(n) };
+  }
+
+  // Free mote near the portal, or (x, y given) a mote pulled into the centre.
+  mote(color, x, y, pull = false) {
+    if (this.motes.length > 420) return;
+    let mx = x;
+    let my = y;
+    let vx;
+    let vy;
+    if (mx == null) {
+      const a = Math.random() * TAU;
+      const r = Math.random() * HR * 0.9;
+      mx = GX + Math.cos(a) * r;
+      my = GY + Math.sin(a) * r;
+      vx = Math.cos(a) * 40;
+      vy = Math.sin(a) * 40 - 20;
+    } else {
+      const a = Math.random() * TAU;
+      const s = 80 + Math.random() * 180;
+      vx = Math.cos(a) * s;
+      vy = Math.sin(a) * s;
+    }
+    this.motes.push({ x: mx, y: my, vx, vy, life: pull ? 2.4 : 1.2 + Math.random() * 1.2, t: 0, color, pull });
   }
 
   // ------------------------------------------------------------ world layer
   background(ctx, S) {
-    const key = String(S);
+    const key = `${S}|${R}|${GY}`;
     if (this.bgKey !== key) {
       this.bgKey = key;
       const c = document.createElement('canvas');
@@ -145,7 +187,7 @@ export class GateView {
       };
       neb(150, 420, 320, '#3a1d8a', 0.35);
       neb(600, 760, 340, '#0d4f7a', 0.3);
-      neb(GX, GY, 300, '#5a2a9a', 0.25);
+      neb(GX, GY, R + 170, '#5a2a9a', 0.25);
       // stars (fixed seed so it never flickers between reloads)
       let s = 1234567;
       const rnd = () => ((s = (s * 16807) % 2147483647) / 2147483647);
@@ -187,29 +229,62 @@ export class GateView {
     ctx.drawImage(this.bg, 0, 0, W, H);
   }
 
+  // Cutscene clock: { e: seconds in, dur, scale }.
+  cutClock(gt, gw) {
+    const cs = this.cs;
+    if (gt.phase !== 'cutscene' || !cs) return null;
+    const empty = !!cs.result.empty;
+    const dur = Math.max(0.1, Number(empty ? gw.emptyCutsceneSeconds : gw.cutsceneSeconds) || (empty ? 5 : 12));
+    const e = clamp(dur - gt.t, 0, dur);
+    const up = easeInOutCubic(ramp(e, 0, 2));
+    const settleAt = empty ? dur - 2 : 10;
+    const down = easeInOutCubic(ramp(e, settleAt, settleAt + 2));
+    return { e, dur, empty, scale: 1 + 0.9 * up * (1 - down), warp: empty ? 0 : ramp(e, 7, 7.25) * (1 - ramp(e, 9.5, 10)), settle: down };
+  }
+
   drawWorld(ctx, gt, w, time, dt, S) {
     const gw = w.gate;
     const gates = gt.gates;
-    const d = gt.departing;
-    const gi = d ? d.gate : gt.nextGate();
-    const gate = gates[gi] || gates[0];
-    const col = gate.color || '#41e2ff';
-    const tierCol = TIER_COLORS[gt.tier];
     const phase = gt.phase;
-    const dialing = phase === 'dial';
-    const open = phase === 'open';
-    const closing = phase === 'close';
+    this.fighters = gt.clash.fighters;
+    this.lit = gt.lit;
+    if (phase === 'round' && this.cs) this.cs = null;
+    const cut = this.cutClock(gt, gw);
+    const winGi = phase === 'round' ? -1 : gt.last ? gt.last.gate : this.lockGi;
+    const lead = phase === 'round' ? gt.leader() : winGi;
+    const leadCol = (gates[lead] && gates[lead].color) || BASE;
+    const goal = Math.max(1, Number(gw.chargeGoal) || 1);
+
+    // energy: leader's charge vs chargeGoal (0..1.5), rising in the last 10 s
+    let energy;
+    if (phase === 'round') {
+      energy = clamp(lead >= 0 ? gt.chargeOf(lead) / goal : 0, 0, 1.5);
+      if (gt.t < 10) energy += (1 - clamp(gt.t, 0, 10) / 10) * 0.6;
+    } else energy = phase === 'lock' ? 1.3 : 1.5;
+    const e1 = Math.min(1, energy);
+    const col = phase === 'round' ? mix(BASE, leadCol, 0.25 + 0.65 * e1) : leadCol;
     this.background(ctx, S);
 
+    const warp = cut ? cut.warp : 0;
+    this.rot += dt * (0.06 + 0.45 * energy + warp * 5);
+    this.sigRot += dt * (0.01 + 0.03 * energy);
+    const sc = cut ? cut.scale : 1;
+
+    ctx.save();
+    if (sc !== 1) {
+      ctx.translate(GX, GY);
+      ctx.scale(sc, sc);
+      ctx.translate(-GX, -GY);
+    }
+
     // sigil: a slow heptagram (seven-pointed star) behind the gate
-    this.rot += dt * (dialing ? 0.9 : open ? 0.25 : 0.06);
     ctx.save();
     ctx.translate(GX, GY);
-    ctx.rotate(-this.rot * 0.15);
+    ctx.rotate(-this.sigRot);
     ctx.globalCompositeOperation = 'lighter';
-    ctx.strokeStyle = rgba('#ffd34a', 0.1 + gt.strength / 600 + (open ? 0.12 : 0));
+    ctx.strokeStyle = rgba('#ffd34a', 0.1 + 0.12 * e1);
     ctx.lineWidth = 1.5;
-    const SR = 250;
+    const SR = R + 118;
     ctx.beginPath();
     for (let k = 0; k <= 7; k++) {
       const a = ((k * 3) % 7) * (TAU / 7) - Math.PI / 2;
@@ -223,16 +298,17 @@ export class GateView {
     ctx.stroke();
     ctx.restore();
 
-    // light pillar behind the gate, grows with strength
+    // light pillar behind the gate, grows with energy
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    const pil = ctx.createLinearGradient(GX - 160, 0, GX + 160, 0);
-    const pa = 0.05 + (gt.strength / 100) * 0.18 + (open ? 0.15 : 0);
+    const PW = R + 40;
+    const pil = ctx.createLinearGradient(GX - PW, 0, GX + PW, 0);
+    const pa = 0.05 + 0.16 * e1 + (phase !== 'round' ? 0.12 : 0);
     pil.addColorStop(0, rgba(col, 0));
     pil.addColorStop(0.5, rgba(col, pa));
     pil.addColorStop(1, rgba(col, 0));
     ctx.fillStyle = pil;
-    ctx.fillRect(GX - 160, 120, 320, GY - 120);
+    ctx.fillRect(GX - PW, 120, PW * 2, GY - 120);
     ctx.restore();
 
     // ring body
@@ -249,21 +325,23 @@ export class GateView {
     ctx.arc(0, 0, HR, 0, TAU, true);
     ctx.fill('evenodd');
     ctx.globalCompositeOperation = 'lighter';
-    ctx.strokeStyle = rgba(col, 0.55);
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = rgba(col, 0.4 + 0.3 * e1);
+    ctx.lineWidth = 2 + e1;
     ctx.beginPath();
     ctx.arc(0, 0, R + 16, 0, TAU);
     ctx.stroke();
-    ctx.strokeStyle = rgba(col, 0.35);
+    ctx.strokeStyle = rgba(col, 0.3 + 0.2 * e1);
+    ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.arc(0, 0, HR, 0, TAU);
     ctx.stroke();
 
-    // glyph band
+    // glyph band: glow and spin follow the energy
     const gs = 15;
-    const gr = (HR + R) / 2 - 2;
+    const gr = (HR + R) / 2 - 1;
     const n = GLYPH_COUNT;
-    const glyphCol = dialing || open ? col : '#8fa6ff';
+    const glyphCol = phase === 'round' && e1 < 0.35 ? '#8fa6ff' : col;
+    ctx.globalAlpha = clamp(0.45 + 0.45 * e1 + warp * 0.2, 0, 1);
     for (let k = 0; k < n; k++) {
       const a = (k / n) * TAU + this.rot;
       const cv = glyphCanvas(k, gs, S, glyphCol);
@@ -271,40 +349,38 @@ export class GateView {
       ctx.save();
       ctx.rotate(a);
       ctx.translate(0, -gr);
-      ctx.globalAlpha = dialing || open ? 0.95 : 0.55;
       ctx.drawImage(cv, -sz / 2, -sz / 2, sz, sz);
       ctx.restore();
     }
     ctx.globalAlpha = 1;
 
-    // 13 seals
+    // 13 seals: each lit gate glows in its colour; the winner's after the lock;
+    // all of them in the winner's colour during the cutscene
     const N = gates.length;
-    const lit = dialing ? d.lit : open ? N : closing ? Math.round(N * clamp(gt.t / gw.closeSeconds, 0, 1)) : 0;
-    const charge = Math.round((gt.strength / 100) * N);
     for (let k = 0; k < N; k++) {
       const a = (k / N) * TAU - Math.PI / 2;
-      const pop = this.sealPop[k];
-      this.sealPop[k] = Math.max(0, pop - dt * 2.5);
-      const on = k < lit;
-      const charged = !on && k < charge;
-      const sc = 1 + pop * 0.6;
+      let sCol = null;
+      if (phase === 'round') sCol = gt.lit.includes(k) ? gates[k].color : null;
+      else if (phase === 'lock') sCol = k === winGi ? gates[k].color : null;
+      else sCol = leadCol;
+      const pop = sCol && phase === 'round' && k === lead ? 0.25 + 0.25 * Math.sin(time * 6) : 0;
       ctx.save();
       ctx.rotate(a + Math.PI / 2);
       ctx.translate(0, -(R + 12));
-      ctx.scale(sc, sc);
+      ctx.scale(1 + pop, 1 + pop);
       ctx.beginPath();
       ctx.moveTo(0, -12);
       ctx.lineTo(8, 0);
       ctx.lineTo(0, 10);
       ctx.lineTo(-8, 0);
       ctx.closePath();
-      ctx.fillStyle = on ? col : charged ? rgba(tierCol, 0.55) : '#1b2244';
+      ctx.fillStyle = sCol || '#1b2244';
       ctx.fill();
-      ctx.strokeStyle = on ? '#ffffff' : rgba('#9fb4ff', 0.5);
+      ctx.strokeStyle = sCol ? '#ffffff' : rgba('#9fb4ff', 0.5);
       ctx.lineWidth = 1.5;
       ctx.stroke();
-      if (on || charged) {
-        ctx.fillStyle = rgba(on ? col : tierCol, on ? 0.35 + pop * 0.4 : 0.15);
+      if (sCol) {
+        ctx.fillStyle = rgba(sCol, 0.3 + pop * 0.4);
         ctx.beginPath();
         ctx.arc(0, 0, 16 + pop * 10, 0, TAU);
         ctx.fill();
@@ -312,25 +388,95 @@ export class GateView {
       ctx.restore();
     }
 
-    // strength arc
-    ctx.lineCap = 'round';
-    ctx.lineWidth = 5;
-    ctx.strokeStyle = 'rgba(120,140,220,0.18)';
-    ctx.beginPath();
-    ctx.arc(0, 0, R + 30, 0, TAU);
-    ctx.stroke();
-    if (gt.strength > 0.5) {
-      ctx.strokeStyle = tierCol;
-      ctx.lineWidth = 5 + (gt.tier >= 3 ? Math.sin(time * 6) * 1.5 : 0);
-      ctx.beginPath();
-      ctx.arc(0, 0, R + 30, -Math.PI / 2, -Math.PI / 2 + (gt.strength / 100) * TAU);
-      ctx.stroke();
+    // charge arcs: one per lit gate in its colour, from its station clockwise,
+    // length = charge relative to max(chargeGoal, leader's charge)
+    if (phase === 'round') {
+      const top = Math.max(goal, lead >= 0 ? gt.chargeOf(lead) : 0, 1);
+      ctx.lineCap = 'round';
+      for (let i = 0; i < gt.lit.length && i < STATIONS.length; i++) {
+        const gi = gt.lit[i];
+        const gc = (gates[gi] && gates[gi].color) || '#ffffff';
+        const a0 = ST_ANG[i] + ARC_START;
+        ctx.lineWidth = 6;
+        ctx.strokeStyle = 'rgba(120,140,220,0.16)';
+        ctx.beginPath();
+        ctx.arc(0, 0, ARC_R, a0, a0 + ARC_SPAN);
+        ctx.stroke();
+        const k = clamp(gt.chargeOf(gi) / top, 0, 1);
+        if (k > 0.005) {
+          ctx.strokeStyle = gc;
+          ctx.lineWidth = 6 + (gi === lead ? 1.5 + Math.sin(time * 6) : 0);
+          ctx.beginPath();
+          ctx.arc(0, 0, ARC_R, a0, a0 + ARC_SPAN * k);
+          ctx.stroke();
+        }
+      }
+      ctx.lineCap = 'butt';
     }
     ctx.restore();
 
-    // event horizon
-    let hr = HR - 4;
-    if (closing) hr *= clamp(gt.t / gw.closeSeconds, 0, 1);
+    this.drawHorizon(ctx, gt, time, col, energy, phase);
+
+    // burst on lock
+    if (this.burst > 0) {
+      const b = this.burst;
+      this.burst = Math.max(0, b - dt * 1.1);
+      const e = easeOutCubic(1 - b);
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      const br = HR * (0.6 + e * 1.1);
+      const bg = ctx.createRadialGradient(GX, GY, 0, GX, GY, br);
+      bg.addColorStop(0, rgba('#ffffff', 0.8 * b));
+      bg.addColorStop(0.5, rgba(this.burstCol, 0.6 * b));
+      bg.addColorStop(1, rgba(this.burstCol, 0));
+      ctx.fillStyle = bg;
+      ctx.beginPath();
+      ctx.ellipse(GX, GY, br, br * 0.92, 0, 0, TAU);
+      ctx.fill();
+      ctx.restore();
+    }
+    if (warp > 0) this.drawWarp(ctx, time, leadCol, warp);
+    ctx.restore(); // portal scale
+
+    this.drawMouths(ctx, gt, time, dt, cut);
+    if (cut) this.drawStream(ctx, cut, leadCol, time, S);
+
+    // motes
+    if (Math.random() < 0.06 * energy + warp * 0.8) this.mote(col);
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (let k = this.motes.length - 1; k >= 0; k--) {
+      const m = this.motes[k];
+      m.t += dt;
+      let dead = m.t >= m.life;
+      if (m.pull && !dead) {
+        const dx = GX - m.x;
+        const dy = GY - m.y;
+        const d = Math.hypot(dx, dy) || 1;
+        const kk = m.t < 0.25 ? 0 : 1 - Math.exp(-dt * (1.5 + m.t * 4));
+        const sp = 260 + m.t * 420;
+        m.vx += ((dx / d) * sp - m.vx) * kk;
+        m.vy += ((dy / d) * sp - m.vy) * kk;
+        if (d < 14) dead = true;
+      }
+      if (dead) {
+        this.motes[k] = this.motes[this.motes.length - 1];
+        this.motes.pop();
+        continue;
+      }
+      m.x += m.vx * dt;
+      m.y += m.vy * dt;
+      ctx.globalAlpha = m.pull ? Math.min(1, (m.life - m.t) * 2) : 1 - m.t / m.life;
+      ctx.fillStyle = m.color;
+      const s = m.pull ? 5 : 3;
+      ctx.fillRect(m.x - s / 2, m.y - s / 2, s, s);
+    }
+    ctx.restore();
+  }
+
+  drawHorizon(ctx, gt, time, col, energy, phase) {
+    const hr = HR - 4;
+    const e1 = Math.min(1, energy);
     ctx.save();
     ctx.translate(GX, GY);
     ctx.beginPath();
@@ -338,24 +484,22 @@ export class GateView {
     ctx.clip();
     ctx.fillStyle = '#04050f';
     ctx.fillRect(-HR, -HR, HR * 2, HR * 2);
-    const energy = open || closing ? 1 : dialing ? 0.15 + 0.5 * (d.lit / N) : 0.08 + gt.strength / 400;
-    // guardian hologram: inside the open gate, and faintly whenever strength is SERAPHIC+
+    const glow = 0.24 + 0.6 * e1 + (phase === 'round' ? 0 : 0.3);
+    // guardian hologram: in the cutscene, the lock, and faintly at full energy
     const img = this.portrait;
     let ha = 0;
-    if (img && hr > 10) ha = open ? 0.85 : closing ? 0.7 : dialing ? 0.15 + 0.4 * (d.lit / N) : gt.tier >= 3 ? 0.3 : 0;
-    if (hr > 2) {
-      ctx.globalCompositeOperation = 'lighter';
-      const hz = ctx.createRadialGradient(0, -10, 0, 0, 0, hr);
-      const e2 = energy * (ha > 0 ? 0.55 : 1); // dimmer glow behind the hologram so the face reads
-      hz.addColorStop(0, rgba('#ffffff', 0.9 * e2));
-      hz.addColorStop(0.25, rgba(col, 0.75 * e2));
-      hz.addColorStop(0.75, rgba('#2440c8', 0.55 * e2));
-      hz.addColorStop(1, rgba('#0a0f3a', 0.4 * e2));
-      ctx.fillStyle = hz;
-      ctx.beginPath();
-      ctx.arc(0, 0, hr, 0, TAU);
-      ctx.fill();
-    }
+    if (img) ha = phase === 'cutscene' ? 0.85 : phase === 'lock' ? 0.5 : energy >= 1 ? 0.3 : 0;
+    ctx.globalCompositeOperation = 'lighter';
+    const hz = ctx.createRadialGradient(0, -10, 0, 0, 0, hr);
+    const e2 = Math.min(1, glow) * (ha > 0 ? 0.55 : 1); // dimmer glow behind the hologram so the face reads
+    hz.addColorStop(0, rgba('#ffffff', 0.9 * e2));
+    hz.addColorStop(0.25, rgba(col, 0.75 * e2));
+    hz.addColorStop(0.75, rgba(mix('#2440c8', col, 0.35), 0.55 * e2));
+    hz.addColorStop(1, rgba('#0a0f3a', 0.4 * e2));
+    ctx.fillStyle = hz;
+    ctx.beginPath();
+    ctx.arc(0, 0, hr, 0, TAU);
+    ctx.fill();
     if (ha > 0) {
       const a = ha * (0.88 + 0.12 * Math.sin(time * 13) * Math.sin(time * 3.1));
       const iw = HR * 2.2;
@@ -377,73 +521,218 @@ export class GateView {
       ctx.fillStyle = sb;
       ctx.fillRect(-HR, sy - 18, HR * 2, 36);
     }
-    if (hr > 2) {
-      ctx.globalCompositeOperation = 'lighter';
-      // ripples
-      ctx.lineWidth = 2.2;
-      for (let k = 0; k < 6; k++) {
-        const rr = (time * (open ? 46 : 14) + k * (hr / 6)) % hr;
-        ctx.strokeStyle = rgba('#dff6ff', energy * (ha > 0 ? 0.22 : 0.35) * (1 - rr / hr));
-        ctx.beginPath();
-        ctx.ellipse(0, Math.sin(time * 2 + k) * 3, rr, rr * (0.92 + 0.08 * Math.sin(time * 3 + k)), 0, 0, TAU);
-        ctx.stroke();
-      }
-      // swirl
-      ctx.strokeStyle = rgba(col, energy * 0.45);
-      ctx.lineWidth = 3;
-      for (let k = 0; k < 3; k++) {
-        ctx.beginPath();
-        ctx.arc(0, 0, hr * (0.35 + k * 0.2), time * (1.4 - k * 0.3) + k * 2, time * (1.4 - k * 0.3) + k * 2 + 1.6);
-        ctx.stroke();
-      }
-      // edge vignette so the image sits inside the ring
-      ctx.globalCompositeOperation = 'source-over';
-      const vg = ctx.createRadialGradient(0, 0, hr * 0.6, 0, 0, hr);
-      vg.addColorStop(0, 'rgba(4,5,15,0)');
-      vg.addColorStop(1, 'rgba(4,5,15,0.65)');
-      ctx.fillStyle = vg;
+    ctx.globalCompositeOperation = 'lighter';
+    // ripples: speed follows the energy
+    const rs = 14 + 40 * energy;
+    const ra = Math.min(1, 0.25 + 0.75 * e1);
+    ctx.lineWidth = 2.2;
+    for (let k = 0; k < 6; k++) {
+      const rr = (time * rs + k * (hr / 6)) % hr;
+      ctx.strokeStyle = rgba('#dff6ff', ra * (ha > 0 ? 0.22 : 0.35) * (1 - rr / hr));
       ctx.beginPath();
-      ctx.arc(0, 0, hr, 0, TAU);
-      ctx.fill();
+      ctx.ellipse(0, Math.sin(time * 2 + k) * 3, rr, rr * (0.92 + 0.08 * Math.sin(time * 3 + k)), 0, 0, TAU);
+      ctx.stroke();
     }
+    // swirl
+    ctx.strokeStyle = rgba(col, ra * 0.45);
+    ctx.lineWidth = 3;
+    const sw = 1 + energy;
+    for (let k = 0; k < 3; k++) {
+      const a0 = time * (1.4 - k * 0.3) * sw + k * 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, hr * (0.35 + k * 0.2), a0, a0 + 1.6);
+      ctx.stroke();
+    }
+    // edge vignette so the image sits inside the ring
+    ctx.globalCompositeOperation = 'source-over';
+    const vg = ctx.createRadialGradient(0, 0, hr * 0.6, 0, 0, hr);
+    vg.addColorStop(0, 'rgba(4,5,15,0)');
+    vg.addColorStop(1, 'rgba(4,5,15,0.65)');
+    ctx.fillStyle = vg;
+    ctx.beginPath();
+    ctx.arc(0, 0, hr, 0, TAU);
+    ctx.fill();
     ctx.restore();
+  }
 
-    // burst on open
-    if (this.burst > 0) {
-      const b = this.burst;
-      this.burst = Math.max(0, b - dt * 1.1);
-      const e = easeOutCubic(1 - b);
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      const br = HR * (0.6 + e * 1.1);
-      const bg = ctx.createRadialGradient(GX, GY, 0, GX, GY, br);
-      bg.addColorStop(0, rgba('#ffffff', 0.8 * b));
-      bg.addColorStop(0.5, rgba(col, 0.6 * b));
-      bg.addColorStop(1, rgba(col, 0));
-      ctx.fillStyle = bg;
-      ctx.beginPath();
-      ctx.ellipse(GX, GY, br, br * 0.92, 0, 0, TAU);
-      ctx.fill();
-      ctx.restore();
+  // Warp tunnel (cutscene 7-10 s): radial streaks rushing out of the centre.
+  drawWarp(ctx, time, col, k) {
+    const a = new Path2D();
+    const b = new Path2D();
+    for (let i = 0; i < 72; i++) {
+      const ang = i * 2.399963; // golden angle: even spread, no draw
+      const ph = (time * (1.6 + (i % 5) * 0.25) + i * 0.137) % 1;
+      const r0 = 20 + ph * ph * (R + 90);
+      const len = 18 + ph * 90;
+      const p = i & 1 ? a : b;
+      const c = Math.cos(ang);
+      const s = Math.sin(ang);
+      p.moveTo(GX + c * r0, GY + s * r0);
+      p.lineTo(GX + c * (r0 + len), GY + s * (r0 + len));
     }
-
-    // motes
-    if ((open && Math.random() < 0.7) || (gt.tier >= 2 && Math.random() < 0.08 * gt.tier)) this.mote(open ? col : tierCol, open ? 1.3 : 0.6);
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
-    for (let k = this.motes.length - 1; k >= 0; k--) {
-      const m = this.motes[k];
-      m.t += dt;
-      if (m.t >= m.life) {
-        this.motes[k] = this.motes[this.motes.length - 1];
-        this.motes.pop();
+    ctx.lineCap = 'round';
+    ctx.globalAlpha = 0.85 * k;
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 3;
+    ctx.stroke(a);
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2;
+    ctx.stroke(b);
+    const gl = ctx.createRadialGradient(GX, GY, 0, GX, GY, HR);
+    gl.addColorStop(0, rgba('#ffffff', 0.55 * k));
+    gl.addColorStop(1, rgba(col, 0));
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = gl;
+    ctx.beginPath();
+    ctx.arc(GX, GY, HR, 0, TAU);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // Station mouths: a small ring per lit gate at its station, in its colour.
+  drawMouths(ctx, gt, time, dt, cut) {
+    const gates = gt.gates;
+    const goal = Math.max(1, Number(gt.g.chargeGoal) || 1);
+    ctx.save();
+    for (let i = 0; i < gt.lit.length && i < STATIONS.length; i++) {
+      const gi = gt.lit[i];
+      const st = STATIONS[i];
+      const m = this.mouth(gi);
+      m.o = Math.min(1, m.o + dt * 2.5);
+      if (m.s >= 0) m.s += dt;
+      if (m.l >= 0) m.l += dt;
+      const gc = (gates[gi] && gates[gi].color) || '#ffffff';
+      let r = MOUTH_R * easeOutBack(m.o);
+      let alpha = 1;
+      if (m.s >= 0) {
+        const u = clamp(m.s / 0.45, 0, 1);
+        r *= 1 - u * u;
+        if (u >= 1) {
+          if (!cut) this.drawScar(ctx, st, gc, (m.s - 0.45) / 2.5);
+          continue;
+        }
+      }
+      if (cut) alpha = 1 - ramp(cut.e, 0.3, 1.8); // the growing portal takes over
+      if (alpha <= 0 || r < 1) continue;
+      const k = gt.phase === 'round' ? clamp(gt.chargeOf(gi) / goal, 0, 1.5) : 1.2;
+      const lockFlare = m.l >= 0 ? Math.max(0, 1 - m.l / 0.8) : 0;
+      ctx.globalAlpha = alpha;
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.fillStyle = 'rgba(4,5,15,0.85)';
+      ctx.beginPath();
+      ctx.arc(st.x, st.y, r, 0, TAU);
+      ctx.fill();
+      ctx.globalCompositeOperation = 'lighter';
+      const ig = ctx.createRadialGradient(st.x, st.y, 0, st.x, st.y, r);
+      ig.addColorStop(0, rgba('#ffffff', 0.25 + 0.3 * Math.min(1, k) + lockFlare * 0.5));
+      ig.addColorStop(0.5, rgba(gc, 0.3 + 0.3 * Math.min(1, k)));
+      ig.addColorStop(1, rgba(gc, 0.05));
+      ctx.fillStyle = ig;
+      ctx.fill();
+      ctx.strokeStyle = gc;
+      ctx.lineWidth = 4 + 1.5 * Math.sin(time * 5 + i) * Math.min(1, k) + lockFlare * 4;
+      ctx.beginPath();
+      ctx.arc(st.x, st.y, r, 0, TAU);
+      ctx.stroke();
+      // two counter-rotating inner arcs, faster with more charge
+      const sp = 1 + 3 * k;
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = rgba('#ffffff', 0.7);
+      ctx.beginPath();
+      ctx.arc(st.x, st.y, r * 0.68, time * sp, time * sp + 1.9);
+      ctx.stroke();
+      ctx.strokeStyle = rgba(gc, 0.9);
+      ctx.beginPath();
+      ctx.arc(st.x, st.y, r * 0.45, -time * sp * 1.3, -time * sp * 1.3 + 2.4);
+      ctx.stroke();
+      ctx.strokeStyle = rgba(gc, 0.35);
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(st.x, st.y, r + 7, 0, TAU);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // A slammed gate's mark: a dark seal crossed out in its colour, fading (u 0..1).
+  drawScar(ctx, st, gc, u) {
+    if (u >= 1) return;
+    const a = 1 - u;
+    ctx.globalAlpha = a;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = 'rgba(4,5,15,0.9)';
+    ctx.beginPath();
+    ctx.arc(st.x, st.y, 16, 0, TAU);
+    ctx.fill();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.strokeStyle = gc;
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.moveTo(st.x - 9, st.y - 9);
+    ctx.lineTo(st.x + 9, st.y + 9);
+    ctx.moveTo(st.x + 9, st.y - 9);
+    ctx.lineTo(st.x - 9, st.y + 9);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+
+  // Cutscene 2-7 s: the winning crew streams from its station into the horizon
+  // (the old walker arc), then "+N" for those not drawn.
+  drawStream(ctx, cut, col, time, S) {
+    const cs = this.cs;
+    if (!cs || cut.empty || !cs.n) return;
+    const T = 1.7;
+    const step = cs.n > 1 ? Math.min(0.35, 3.3 / (cs.n - 1)) : 0;
+    const members = cs.result.members;
+    for (let i = 0; i < cs.n; i++) {
+      const u = (cut.e - 2 - i * step) / T;
+      if (u < 0 || u >= 1) {
+        if (u >= 1 && !cs.arrived[i]) {
+          cs.arrived[i] = 1;
+          for (let k = 0; k < 6; k++) this.mote('#ffffff');
+        }
         continue;
       }
-      m.x += m.vx * dt;
-      m.y += m.vy * dt;
-      ctx.globalAlpha = 1 - m.t / m.life;
-      ctx.fillStyle = m.color;
-      ctx.fillRect(m.x - 1.5, m.y - 1.5, 3, 3);
+      const m = members[i];
+      const e = easeOutCubic(u);
+      const x = cs.x0 + (GX - cs.x0) * e;
+      const y = cs.y0 + (GY - cs.y0) * e - Math.sin(u * Math.PI) * 60;
+      const s = 1 - 0.6 * u;
+      ctx.globalAlpha = u > 0.7 ? 1 - (u - 0.7) / 0.3 : 1;
+      if (m.cls >= 3) this.wings(ctx, x, y, 22 * s, CLASS_COLORS[m.cls] || col, time + i);
+      const h = MEMBER_HALF * s;
+      ctx.drawImage(memberSprite(m, col, S), x - h, y - h, h * 2, h * 2);
+      ctx.globalAlpha = 1;
+    }
+    if (cs.extra > 0 && cut.e >= 6 && cut.e < 10) {
+      const a = Math.min(1, (cut.e - 6) * 3, (10 - cut.e) * 3);
+      ctx.globalAlpha = a;
+      TEXT.draw(ctx, `+${cs.extra}`, GX, GY + 4, ORB(900, 44), 44, '#ffffff', 6, '#05030c');
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  wings(ctx, x, y, s, col, time) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.fillStyle = rgba(col, 0.45);
+    const flap = Math.sin(time * 4) * 0.12;
+    for (const side of [-1, 1]) {
+      ctx.save();
+      ctx.translate(x + side * s * 0.7, y);
+      ctx.scale(side, 1);
+      ctx.rotate(-flap);
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.bezierCurveTo(s * 0.6, -s * 1.1, s * 1.5, -s * 0.9, s * 1.7, -s * 1.2);
+      ctx.bezierCurveTo(s * 1.3, -s * 0.4, s * 1.2, 0, s * 0.6, s * 0.35);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
     }
     ctx.restore();
   }
@@ -463,13 +752,9 @@ export class GateView {
     for (const k in this.flash) this.flash[k] = Math.max(0, this.flash[k] - dt * 1.5);
     this.drawTicker(ctx, gt, gw, dt);
     this.drawClock(ctx, gt, gw, time, extra.now);
-    this.drawBoard(ctx, gt, gw, time, dt);
-    this.drawStrength(ctx, gt);
-    this.drawLounge(ctx, gt, gw, time, S);
-    this.drawWalkers(ctx, gt, dt, S);
+    // Task 7 rewrites: scoreboard (crew bars), timer, legend rows
     this.drawBanners(ctx, dt);
     this.drawLegend(ctx, gt, gw, time);
-    this.drawCard(ctx, gt, dt, S);
     if (extra.safe) this.drawSafe(ctx);
   }
 
@@ -477,8 +762,7 @@ export class GateView {
     const items = [];
     if (gw.motto) items.push(`"${gw.motto}"  ${gw.mottoRef || ''}`.trim());
     items.push('TYPE 1 TO 13 IN CHAT TO PICK YOUR GATE');
-    if (gt.traveled) items.push(`${fmt(gt.traveled)} TRAVELERS HAVE CROSSED`);
-    for (const a of gt.arrivals.slice(0, 4)) items.push(`${a.name.toUpperCase()} ARRIVED AT ${a.dest} · ${a.era}`);
+    // Task 7 rewrites: arrivals / travelers came from the removed boarding model
     items.push('PASSES, CLASSES AND GATES ARE ON-SCREEN THANK-YOU EFFECTS ONLY');
     const text = items.join('     ✦     ') + '     ✦     ';
     ctx.font = ORB(700, 14);
@@ -535,28 +819,30 @@ export class GateView {
     ctx.font = ORB(700, 14);
     ctx.fillText(p.ampm, x + 26 + hmW, y + 48);
 
-    // countdown / phase
-    const phaseTxt = gt.phase === 'boarding' ? `DEPARTS IN ${clock(gt.t)}` : gt.phase === 'dial' ? 'DIALING...' : gt.phase === 'open' ? 'GATE OPEN · BOARDING' : 'SAFE TRAVELS';
+    // countdown / phase. Task 7 rewrites: minimal stub on the round fields
+    const phaseTxt = gt.phase === 'round' ? `ROUND ${clock(gt.t)}` : gt.phase === 'lock' ? 'GATE LOCKED' : 'ASCENDING';
     ctx.font = ORB(700, 16);
-    ctx.fillStyle = gt.phase === 'boarding' ? '#5effc8' : '#ffd34a';
+    ctx.fillStyle = gt.phase === 'round' ? '#5effc8' : '#ffd34a';
     ctx.fillText(phaseTxt, x + 20, y + 106);
 
-    // next departure (right)
-    const gi = gt.departing ? gt.departing.gate : gt.nextGate();
+    // leader (right)
+    const gi = gt.phase === 'round' ? gt.leader() : gt.last ? gt.last.gate : -1;
     const gate = gt.gates[gi];
     ctx.textAlign = 'right';
-    ctx.font = ORB(700, 13);
-    ctx.fillStyle = '#9fb0e8';
-    ctx.fillText(gt.phase === 'boarding' ? 'NEXT DEPARTURE' : 'NOW DEPARTING', x + w - 20, y + 22);
-    ctx.font = ORB(900, 26);
-    ctx.fillStyle = gate.color;
-    ctx.fillText(`GATE ${String(gi + 1).padStart(2, '0')}`, x + w - 20, y + 48);
-    ctx.font = ORB(700, 17);
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText(gate.name, x + w - 20, y + 69);
-    ctx.font = ORB(700, 15);
-    ctx.fillStyle = gate.color;
-    ctx.fillText(gate.era, x + w - 20, y + 87);
+    if (gate) {
+      ctx.font = ORB(700, 14);
+      ctx.fillStyle = '#9fb0e8';
+      ctx.fillText(gt.phase === 'round' ? 'LEADING' : 'ASCENDING', x + w - 20, y + 22);
+      ctx.font = ORB(900, 26);
+      ctx.fillStyle = gate.color;
+      ctx.fillText(`GATE ${String(gi + 1).padStart(2, '0')}`, x + w - 20, y + 48);
+      ctx.font = ORB(700, 17);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(gate.name, x + w - 20, y + 69);
+      ctx.font = ORB(700, 15);
+      ctx.fillStyle = gate.color;
+      ctx.fillText(gate.era, x + w - 20, y + 87);
+    }
     // the time message
     ctx.font = ORB(900, 16);
     ctx.fillStyle = '#ffd34a';
@@ -567,256 +853,6 @@ export class GateView {
       ctx.fillStyle = '#ff8be0';
       ctx.fillText(`${gt.sync} SYNC · GIFTS CHARGE x${gw.syncMul}`, x + w / 2 + 40, y + 22);
     }
-  }
-
-  // Row 0 = the next departure. Rows 1-4 page through the other 12 gates in rotation order.
-  drawBoard(ctx, gt, gw, time, dt) {
-    const x = 24;
-    const y = 256;
-    const w = 672;
-    const N = gt.gates.length;
-    const next = gt.departing ? gt.departing.gate : gt.nextGate();
-    const rest = [];
-    for (let k = 1; k < N; k++) rest.push((next + k) % N);
-    const per = 3;
-    const pages = Math.max(1, Math.ceil(rest.length / per));
-    this.pageT += dt;
-    if (this.pageT > 5) {
-      this.pageT = 0;
-      this.page = (this.page + 1) % pages;
-      this.flip = 0;
-    }
-    this.flip = Math.min(1, this.flip + dt * 2.2);
-    const rows = [next, ...rest.slice(this.page * per, this.page * per + per)];
-    this.glass(ctx, x, y, w, 150, 12);
-    ctx.textBaseline = 'middle';
-    ctx.font = ORB(700, 13);
-    ctx.fillStyle = '#8c9ad0';
-    ctx.textAlign = 'left';
-    ctx.fillText('GATE', x + 16, y + 16);
-    ctx.fillText('DESTINATION', x + 70, y + 16);
-    ctx.fillText('ERA', x + 372, y + 16);
-    ctx.textAlign = 'right';
-    ctx.fillText(`DEPARTURES ${this.page + 1}/${pages}`, x + w - 16, y + 16);
-    const waiting = gt.waiting();
-    const crew = gt.crew();
-    for (let r = 0; r < rows.length; r++) {
-      const gi = rows[r];
-      const g = gt.gates[gi];
-      const ry = y + 44 + r * 30;
-      const f = r === 0 ? 1 : easeOutBack(clamp(this.flip * 1.6 - r * 0.12, 0, 1));
-      ctx.save();
-      ctx.translate(0, ry);
-      ctx.scale(1, Math.max(0.05, f));
-      if (r === 0) {
-        ctx.fillStyle = rgba(g.color, 0.14 + 0.08 * Math.sin(time * 4));
-        ctx.fillRect(x + 6, -14, w - 12, 28);
-      }
-      roundRectPath(ctx, x + 12, -12, 40, 24, 5);
-      ctx.fillStyle = '#05060f';
-      ctx.fill();
-      ctx.strokeStyle = rgba(g.color, 0.6);
-      ctx.lineWidth = 1;
-      ctx.stroke();
-      ctx.textAlign = 'center';
-      ctx.font = ORB(900, 17);
-      ctx.fillStyle = g.color;
-      ctx.fillText(String(gi + 1).padStart(2, '0'), x + 32, 1);
-      ctx.textAlign = 'left';
-      ctx.font = ORB(700, 16);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillText(short(g.name, 18), x + 70, 1);
-      ctx.font = SANS(800, 15);
-      ctx.fillStyle = g.color;
-      ctx.fillText(short(g.era, 18), x + 372, 1);
-      ctx.textAlign = 'right';
-      let st;
-      let sc = '#8c9ad0';
-      if (r === 0) {
-        st = gt.phase === 'boarding' ? (gt.charter === gi ? (gt.charterBy != null ? 'CHARTERED' : 'PRIORITY') : 'BOARDING') : gt.phase === 'dial' ? 'DIALING' : gt.phase === 'open' ? 'GATE OPEN' : 'DEPARTED';
-        sc = gt.phase === 'boarding' ? (Math.sin(time * 5) > -0.3 ? '#5effc8' : '#1d6b52') : '#ffd34a';
-      } else if (waiting[gi]) {
-        st = `${waiting[gi]} IN LINE`;
-        sc = '#ffd34a';
-      } else if (crew[gi]) {
-        st = `${crew[gi]} PICKED`;
-        sc = '#9fd8ff';
-      } else st = 'ON TIME';
-      ctx.font = ORB(700, 14);
-      ctx.fillStyle = sc;
-      ctx.fillText(st, x + w - 16, 1);
-      ctx.restore();
-    }
-  }
-
-  drawStrength(ctx, gt) {
-    const col = TIER_COLORS[gt.tier];
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    const txt = `PORTAL ${Math.round(gt.strength)}%  ·  ${TIER_NAMES[gt.tier]}  ·  ${gt.capacity() >= gt.g.maxLine ? 'ALL ABOARD' : gt.capacity() + ' SEATS'}`;
-    ctx.font = ORB(900, 15);
-    ctx.lineWidth = 4;
-    ctx.strokeStyle = '#05030c';
-    ctx.strokeText(txt, GX, 418);
-    ctx.fillStyle = col;
-    ctx.fillText(txt, GX, 418);
-  }
-
-  avatar(ctx, p, x, y, r, S) {
-    const img = avatarImage(p.avatar);
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, TAU);
-    ctx.clip();
-    if (img) ctx.drawImage(img, x - r, y - r, r * 2, r * 2);
-    else {
-      ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(pixelAvatar(p.id || p.name, CLASS_COLORS[p.cls] || '#9fd8ff', '#6f8bff'), x - r, y - r, r * 2, r * 2);
-    }
-    ctx.restore();
-    ctx.strokeStyle = CLASS_COLORS[p.cls] || '#ffffff';
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, TAU);
-    ctx.stroke();
-  }
-
-  wings(ctx, x, y, s, col, time) {
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    ctx.fillStyle = rgba(col, 0.45);
-    const flap = Math.sin(time * 4) * 0.12;
-    for (const side of [-1, 1]) {
-      ctx.save();
-      ctx.translate(x + side * s * 0.7, y);
-      ctx.scale(side, 1);
-      ctx.rotate(-flap);
-      ctx.beginPath();
-      ctx.moveTo(0, 0);
-      ctx.bezierCurveTo(s * 0.6, -s * 1.1, s * 1.5, -s * 0.9, s * 1.7, -s * 1.2);
-      ctx.bezierCurveTo(s * 1.3, -s * 0.4, s * 1.2, 0, s * 0.6, s * 0.35);
-      ctx.closePath();
-      ctx.fill();
-      ctx.restore();
-    }
-    ctx.restore();
-  }
-
-  drawLounge(ctx, gt, gw, time, S) {
-    const seats = Math.max(3, Math.min(10, gw.seats | 0));
-    const order = gt.ordered();
-    ctx.textBaseline = 'middle';
-    ctx.textAlign = 'left';
-    ctx.font = ORB(900, 14);
-    ctx.fillStyle = '#9fb0e8';
-    ctx.fillText('BOARDING LINE', 34, 776);
-    ctx.textAlign = 'right';
-    ctx.font = ORB(700, 14);
-    ctx.fillStyle = '#ffd34a';
-    ctx.fillText(`${order.length} IN LINE  ·  ${fmt(gt.traveled)} CROSSED`, 616, 776);
-    this.seatOf.clear();
-    // stays left of TikTok's side buttons (x 632+ from y 640)
-    const x0 = 64;
-    const x1 = 596;
-    const step = (x1 - x0) / (seats - 1);
-    const walking = new Set(this.walkers.map((wk) => wk.p.id));
-    for (let k = 0; k < seats; k++) {
-      const x = x0 + k * step;
-      const y = SEAT_Y;
-      const more = k === seats - 1 && order.length > seats;
-      const p = more ? null : order[k];
-      const col = p ? CLASS_COLORS[p.cls] : '#3a4370';
-      // chair
-      roundRectPath(ctx, x - 22, y - 36, 44, 40, 10);
-      ctx.fillStyle = p ? rgba(col, 0.2) : 'rgba(30,36,80,0.45)';
-      ctx.fill();
-      ctx.strokeStyle = rgba(col, p ? 0.9 : 0.5);
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-      roundRectPath(ctx, x - 27, y + 4, 54, 9, 4);
-      ctx.fillStyle = rgba(col, p ? 0.7 : 0.35);
-      ctx.fill();
-      if (more) {
-        ctx.textAlign = 'center';
-        ctx.font = ORB(900, 16);
-        ctx.fillStyle = '#ffd34a';
-        ctx.fillText(`+${order.length - seats + 1}`, x, y - 16);
-        ctx.font = SANS(800, 14);
-        ctx.fillStyle = '#ffffff';
-        ctx.fillText('IN LINE', x, y + 28);
-        continue;
-      }
-      if (!p) {
-        ctx.textAlign = 'center';
-        ctx.font = SANS(700, 14);
-        ctx.fillStyle = '#6a76b0';
-        ctx.fillText('OPEN', x, y - 16);
-        continue;
-      }
-      this.seatOf.set(p.id, { x, y: y - 16 });
-      if (walking.has(p.id)) continue;
-      if (p.cls >= 3) this.wings(ctx, x, y - 16, 20, col, time + k);
-      this.avatar(ctx, p, x, y - 16, 17, S);
-      if (p.cls >= 4) {
-        ctx.fillStyle = '#ffd34a';
-        ctx.beginPath();
-        ctx.moveTo(x - 10, y - 36);
-        ctx.lineTo(x - 10, y - 44);
-        ctx.lineTo(x - 5, y - 39);
-        ctx.lineTo(x, y - 46);
-        ctx.lineTo(x + 5, y - 39);
-        ctx.lineTo(x + 10, y - 44);
-        ctx.lineTo(x + 10, y - 36);
-        ctx.closePath();
-        ctx.fill();
-      }
-      // gate tag
-      const g = gt.gates[p.gate];
-      roundRectPath(ctx, x + 4, y - 42, 30, 18, 5);
-      ctx.fillStyle = '#05060f';
-      ctx.fill();
-      ctx.strokeStyle = g.color;
-      ctx.lineWidth = 1;
-      ctx.stroke();
-      ctx.textAlign = 'center';
-      ctx.font = ORB(900, 14);
-      ctx.fillStyle = g.color;
-      ctx.fillText(String(p.gate + 1), x + 19, y - 32);
-      ctx.font = SANS(800, 14);
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = '#05030c';
-      const nm = short(p.name, 9);
-      ctx.strokeText(nm, x, y + 28);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillText(nm, x, y + 28);
-    }
-  }
-
-  drawWalkers(ctx, gt, dt, S) {
-    for (let k = this.walkers.length - 1; k >= 0; k--) {
-      const wk = this.walkers[k];
-      wk.t += dt;
-      if (wk.t < 0) {
-        this.avatar(ctx, wk.p, wk.x0, wk.y0, 17, S);
-        continue;
-      }
-      const T = 1.7;
-      const u = Math.min(1, wk.t / T);
-      if (u >= 1) {
-        this.walkers.splice(k, 1);
-        for (let i = 0; i < 12; i++) this.mote('#ffffff', 2);
-        continue;
-      }
-      const e = easeOutCubic(u);
-      const x = wk.x0 + (GX - wk.x0) * e;
-      const y = wk.y0 + (GY - wk.y0) * e - Math.sin(u * Math.PI) * 60;
-      const r = 17 * (1 - 0.7 * u);
-      ctx.globalAlpha = u > 0.7 ? 1 - (u - 0.7) / 0.3 : 1;
-      if (wk.p.cls >= 3) this.wings(ctx, x, y, 20 * (1 - 0.6 * u), CLASS_COLORS[wk.p.cls], wk.t);
-      this.avatar(ctx, wk.p, x, y, r, S);
-      ctx.globalAlpha = 1;
-    }
-    if (gt.phase !== 'open' && gt.phase !== 'close' && this.walkers.length) this.walkers.length = 0;
   }
 
   drawBanners(ctx, dt) {
@@ -926,78 +962,6 @@ export class GateView {
     }
     yy += 4;
     row('power', 'LIKE · SHARE', '= portal power');
-  }
-
-  drawCard(ctx, gt, dt, S) {
-    if (!this.card && this.cards.length) this.card = this.cards.shift();
-    const c = this.card;
-    if (!c) return;
-    const dur = this.cards.length > 3 ? 1.6 : 3;
-    c.t += dt;
-    if (c.t > dur) {
-      this.card = null;
-      return;
-    }
-    const inE = easeOutBack(Math.min(1, c.t / 0.35));
-    const out = c.t > dur - 0.3 ? easeOutCubic((c.t - (dur - 0.3)) / 0.3) : 0;
-    const p = c.p;
-    const col = CLASS_COLORS[c.cls];
-    const g = gt.gates[p.gate] || gt.gates[0];
-    const cw = 520;
-    const ch = 112;
-    const x = 100 + (1 - inE) * 640 - out * 760;
-    const y = 436;
-    ctx.save();
-    roundRectPath(ctx, x, y, cw, ch, 12);
-    const bg = ctx.createLinearGradient(x, y, x + cw, y);
-    bg.addColorStop(0, '#120c2c');
-    bg.addColorStop(1, '#0a1432');
-    ctx.fillStyle = bg;
-    ctx.shadowColor = col;
-    ctx.shadowBlur = 22;
-    ctx.fill();
-    ctx.shadowBlur = 0;
-    ctx.strokeStyle = col;
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    ctx.fillStyle = col;
-    roundRectPath(ctx, x, y, 12, ch, 6);
-    ctx.fill();
-    if (c.cls >= 3) this.wings(ctx, x + 56, y + 54, 26, col, c.t * 2);
-    this.avatar(ctx, p, x + 56, y + 54, 30, S);
-    ctx.textBaseline = 'middle';
-    ctx.textAlign = 'left';
-    ctx.font = ORB(700, 12);
-    ctx.fillStyle = '#9fb0e8';
-    ctx.fillText(c.upgraded ? 'BOARDING PASS · UPGRADED' : 'BOARDING PASS', x + 100, y + 20);
-    ctx.font = SANS(900, 24);
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText(short(p.name, 16), x + 100, y + 46);
-    ctx.font = ORB(700, 14);
-    ctx.fillStyle = g.color;
-    ctx.fillText(short(`GATE ${p.gate + 1} · ${g.name} · ${g.era}`, 34), x + 100, y + 72);
-    ctx.font = ORB(900, 16);
-    ctx.fillStyle = col;
-    ctx.fillText(CLASS_NAMES[c.cls], x + 100, y + 96);
-    // stub
-    ctx.setLineDash([4, 5]);
-    ctx.strokeStyle = 'rgba(160,180,255,0.5)';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.moveTo(x + cw - 96, y + 10);
-    ctx.lineTo(x + cw - 96, y + ch - 10);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    const order = gt.ordered();
-    const seat = order.findIndex((q) => q.id === p.id) + 1;
-    ctx.textAlign = 'center';
-    ctx.font = ORB(700, 12);
-    ctx.fillStyle = '#9fb0e8';
-    ctx.fillText(seat > 0 ? 'IN LINE' : 'STATUS', x + cw - 48, y + 30);
-    ctx.font = ORB(900, seat > 0 ? 32 : 15);
-    ctx.fillStyle = '#ffffff';
-    ctx.fillText(seat > 0 ? '#' + seat : 'ABOARD', x + cw - 48, y + 66);
-    ctx.restore();
   }
 
   drawSafe(ctx) {

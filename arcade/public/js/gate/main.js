@@ -2,7 +2,7 @@
 // the arena stays at /, this page is what LIVE Studio or OBS captures at
 // /gate?obs&lite. Same events, same director, same weights file.
 // URL params: ?demo (local mock crowd)  ?preview (no status reports)  ?obs  ?lite (same as without: no WebGL here)  ?nobloom  ?safe (show TikTok UI zones)  ?res=720|1080
-import { W, H, clamp, speakable } from '../util.js';
+import { W, H, clamp, rand } from '../util.js';
 import { DEFAULT_WEIGHTS } from '../shared/defaults.js';
 import { deepMerge, clone } from '../shared/objpath.js';
 import { createNormalizer } from '../shared/normalizer.js';
@@ -10,9 +10,12 @@ import { MockDriver } from '../shared/mock.js';
 import { Sfx, Voice } from '../audio.js';
 import { setServerMode } from '../sprites.js';
 import { TEXT } from '../textcache.js';
+import { FX } from '../fx.js';
+import { Projectiles } from '../seekers.js';
 import { clearGlyphCache } from './glyphs.js';
-import { GateTerminal, CLASS_NAMES, CLASS_COLORS, TIER_NAMES, TIER_COLORS } from './rules.js';
-import { GateView } from './view.js';
+import { GateTerminal, CLASS_COLORS } from './rules.js';
+import { GateView, GX, GY } from './view.js';
+import { drawFighters, lunge } from './fighters.js';
 
 const params = new URLSearchParams(location.search);
 const serverMode = typeof window.io === 'function' && !params.has('demo');
@@ -33,94 +36,113 @@ const wctx = world.getContext('2d', { alpha: false });
 const hctx = hud.getContext('2d');
 const sfx = new Sfx();
 const voice = new Voice();
-const view = new GateView();
+const fx = new FX();
+const proj = new Projectiles();
+const view = new GateView(fx);
+const FONT = 'Orbitron, system-ui, sans-serif';
+
+// Projectiles adapter: targets are clash fighter keys (PORTAL = the centre).
+// Visual only: the sim in clash.js has already decided every hit.
+const PORTAL = -1;
+const INFO = { x: 0, y: 0, r: 16, alive: false };
+const byKey = new Map();
+const proxy = {
+  targetInfo(key) {
+    INFO.alive = false;
+    if (key === PORTAL) {
+      INFO.x = GX;
+      INFO.y = GY;
+      INFO.alive = true;
+      return INFO;
+    }
+    // a fighter that just went down still takes the hit where it fell
+    const f = byKey.get(key);
+    if (f) {
+      INFO.x = f.x;
+      INFO.y = f.y;
+      INFO.alive = true;
+    }
+    return INFO;
+  },
+  retarget: () => null,
+  onProjectileHit(o) {
+    if (o.kind === 1) fx.burst(o.x, o.y, o.color, 6, 170, 3, 0.3);
+    else fx.burst(o.x, o.y, o.color, 4, 120, 3, 0.2);
+  },
+};
+function indexFighters() {
+  byKey.clear();
+  for (const f of gt.clash.fighters) byKey.set(f.key, f);
+}
+const koSeen = new Set(); // fighters already given a KO burst this frame
 
 const say = (text, prio = 1) => weights.gate.voice && voice.say(text, prio);
-const gateName = (i) => (gt.gates[i] ? gt.gates[i].name : '');
+const gateColor = (i) => (gt.gates[i] && gt.gates[i].color) || '#ffffff';
 const gt = new GateTerminal({
   weights: () => weights,
   now: () => new Date(),
   on: {
-    choose: ({ name, gate }) => {
-      view.pulse('pick');
-      if (sfx.ready && sfx.gate('pick', 120)) sfx.tone(660, 990, 0.08, 'triangle', 0.04);
+    // Task 8 adds voice lines and sounds for the round events below.
+    round: (lit) => {
+      view.round(lit);
+      proj.clear();
     },
-    ticket: (p, upgraded) => {
-      view.ticket(p, upgraded);
-      view.pulse(upgraded ? 'upgrade' : 'gift');
-      view.pulse('cls' + p.cls);
-      if (sfx.ready && sfx.gate('ticket', 120)) {
-        sfx.tone(880, 880, 0.12, 'triangle', 0.07);
-        sfx.tone(1320, 1320, 0.18, 'triangle', 0.06, 0.09);
-        if (p.cls >= 3) sfx.tone(1760, 1760, 0.3, 'sine', 0.05, 0.2);
+    charge: (gi, pts, src) => {
+      if (src === 'tap' || src === 'share' || src === 'follow') view.pulse('power');
+    },
+    attack: (a) => {
+      const col = gateColor(a.gi);
+      const travel = Math.max(0.05, Number(weights.gate.attackTravel) || 0.35);
+      if (a.fromKey != null) lunge(byKey.get(a.fromKey), a.tx, a.ty, time);
+      if (a.source === 'seeker') {
+        const delay = Math.max(0, a.lands - gt.clash.time - travel);
+        const ang = Math.atan2(a.ty - a.fy, a.tx - a.fx) + (Math.random() < 0.5 ? -1 : 1) * rand(0.9, 1.7);
+        proj.seeker(a.fx, a.fy, ang, a.toKey, a.dmg, null, col, { delay, launch: rand(200, 320), speed: 900, turn: 7, ignition: 0.12 });
+      } else {
+        // speed chosen so the bolt arrives when the sim lands the hit
+        const d = Math.hypot(a.tx - a.fx, a.ty - a.fy);
+        proj.bolt(a.fx, a.fy, a.tx, a.ty, a.toKey, a.dmg, null, col, Math.max(500, d / travel));
       }
-      const dest = gateName(p.gate);
-      if (upgraded) say(`${speakable(p.name)}, upgraded to ${CLASS_NAMES[p.cls].toLowerCase()}.`, p.cls >= 3 ? 2 : 1);
-      else say(`${speakable(p.name)}, ${CLASS_NAMES[p.cls].toLowerCase()} pass to ${dest.toLowerCase()}.`, p.cls >= 3 ? 2 : 1);
     },
-    charter: (p, queued) => {
-      if (queued) {
-        view.banner('ARK CHARTER QUEUED', `${p.name.toUpperCase()} · GATE ${p.gate + 1} AFTER THE CURRENT CHARTER`, '#ffffff', 3.5);
-        say(`Ark commander ${speakable(p.name)}. Gate ${p.gate + 1} charters after the current one.`, 3);
-        return;
+    ko: (gi) => {
+      // the victim is the fighter that went down in this update with a full respawn timer
+      const r = Number(weights.gate.respawnSeconds);
+      const full = Math.max(0, Number.isFinite(r) ? r : 0);
+      for (const f of gt.clash.fighters) {
+        if (f.alive || f.respawnT !== full || koSeen.has(f)) continue;
+        koSeen.add(f);
+        const vc = gateColor(f.gi);
+        fx.explosion(f.x, f.y, vc, 0.6);
+        fx.text(f.x, f.y - 28, 'KO', gateColor(gi), 16);
       }
-      view.banner('ARK CHARTERED', `${p.name.toUpperCase()} · GATE ${p.gate + 1}`, '#ffffff', 3.5);
-      say(`Ark commander ${speakable(p.name)} charters gate ${p.gate + 1}. Full strength.`, 3);
     },
-    full: () => {
-      view.pulse('power');
+    gift: (v, gi, n) => {
+      view.pulse('gift');
+      if (gi !== null || !(n > 0)) return;
+      // lock / cutscene: a celebration volley into the portal (cosmetic; the value is banked)
+      const col = gt.last ? gateColor(gt.last.gate) : '#ffd34a';
+      const k = Math.min(Math.ceil(n), Math.max(1, Math.floor(Number(weights.gate.maxVolley) || 48)));
+      for (let i = 0; i < k; i++) {
+        const x = rand(140, 580);
+        proj.seeker(x, 900, -Math.PI / 2 + rand(-0.6, 0.6), PORTAL, 0, null, col, { delay: i * 0.04, launch: rand(220, 360), speed: 900, turn: 6, ignition: 0.15 });
+      }
     },
-    charge: (pts, src) => {
-      if (src === 'like' || src === 'share' || src === 'follow') view.pulse('power');
+    lock: (winner) => {
+      proj.clear();
+      view.lock(winner, gateColor(winner));
     },
-    tier: (t, up) => {
-      if (!up || t < 1) return;
-      view.banner(`PORTAL ${TIER_NAMES[t]}`, `${weights.gate.capacity[t] >= weights.gate.maxLine ? 'ALL ABOARD' : weights.gate.capacity[t] + ' SEATS PER DEPARTURE'}`, TIER_COLORS[t]);
-      say(`Portal strength, ${TIER_NAMES[t].toLowerCase()}.`, 2);
-      if (sfx.ready) for (let k = 0; k < 3; k++) sfx.tone(440 * (1 + k * 0.5), 440 * (1 + k * 0.5), 0.25, 'sine', 0.05, k * 0.1);
-    },
+    slam: (gi) => view.slam(gi, gateColor(gi)),
+    cutscene: (result) => view.cutscene(result),
     sync: (label) => {
       const m = Number(weights.gate.syncMul) || 1;
       if (m <= 1) return;
       view.banner(`${label} SYNC`, `GIFTS CHARGE x${m} THIS MINUTE`, '#ff8be0', 4);
       say(`${label.replace(':', ' ')}. Sync minute. The portal charges ${m === 2 ? 'double' : m + ' times'}.`, 3);
     },
-    dial: (gi, standby) => {
-      const g = gt.gates[gi];
-      view.banner(standby ? 'STANDBY DIAL' : `DIALING GATE ${gi + 1}`, `${g.name} · ${g.era}`, g.color, 3);
-      say(standby ? `Standby dial. Gate ${gi + 1}, ${g.name.toLowerCase()}.` : `Gate ${gi + 1}, ${g.name.toLowerCase()}, ${g.era.toLowerCase()}. Dialing.`, 2);
-    },
-    seal: (i) => {
-      view.seal(i);
-      if (sfx.ready) {
-        sfx.tone(190, 120, 0.16, 'square', 0.05);
-        sfx.noise(0.12, 0.06, 1800, 400, 'bandpass');
-      }
-    },
-    open: (d) => {
-      view.open(d, gt.gates);
-      if (sfx.ready) {
-        sfx.noise(1.4, 0.22, 300, 3200, 'bandpass');
-        sfx.tone(70, 40, 1.2, 'sine', 0.18);
-      }
-      const n = d.passengers.length;
-      if (n) {
-        const first = d.passengers[0].name;
-        view.banner('GATE OPEN', n === 1 ? first.toUpperCase() : `${first.toUpperCase()} +${n - 1}`, '#ffffff', 3);
-        say(n === 1 ? `Gate open. ${speakable(first)}, step through.` : `Gate open. ${speakable(first)} and ${n - 1} more, step through.`, 2);
-        if (d.left) setTimeout(() => say(`${d.left} still in line. Raise the portal to add seats.`, 1), 4500);
-      }
-    },
-    board: (p) => {
-      view.boardLate(p);
-      say(`${speakable(p.name)}, step through.`, 1);
-    },
-    close: (d) => {
-      if (d.passengers.length) say('Safe travels.', 1);
-    },
     timeMsg: (m) => view.banner('THE TIME IS NOW', m, '#ffd34a', 3.5),
   },
 });
+indexFighters();
 
 // ---------------------------------------------------------------- layout
 // Auto quality (render.autoQuality): level 1 = bloom off, level 2 = render at 720.
@@ -146,6 +168,7 @@ function autoQuality(dt) {
 function setQuality(level) {
   quality.level = level;
   quality.low = quality.high = 0;
+  fx.max = level >= 1 ? 1800 : 3500;
   layout();
 }
 
@@ -250,7 +273,7 @@ function setSoundtrack(name) {
   soundtrack.el = a;
   a.play().catch(() => {});
 }
-// Ambient drone (two detuned sines through a lowpass), swells while the gate is open.
+// Ambient drone (two detuned sines through a lowpass), swells in the cutscene.
 const drone = { g: null, f: null };
 function updateAudio(dt) {
   const a = soundtrack.el;
@@ -259,7 +282,7 @@ function updateAudio(dt) {
       soundtrack.retry = 2;
       a.play().catch(() => {});
     }
-    const target = weights.audio.soundtrackVolume * weights.audio.master * (gt.phase === 'open' ? 0.55 : 1);
+    const target = weights.audio.soundtrackVolume * weights.audio.master * (gt.phase === 'cutscene' ? 0.55 : 1);
     a.volume = clamp(a.volume + (target - a.volume) * Math.min(1, dt * 3), 0, 1);
   }
   if (!sfx.ready) return;
@@ -281,10 +304,13 @@ function updateAudio(dt) {
     drone.g.connect(sfx.master);
   }
   const on = weights.audio.music && !soundtrack.el;
-  const lvl = on ? weights.audio.musicVolume * (0.25 + 0.35 * (gt.strength / 100) + (gt.phase === 'open' ? 0.5 : gt.phase === 'dial' ? 0.25 : 0)) : 0;
+  // Task 8 rewires the drone; for now it follows the leader's charge (0..100)
+  const lead = gt.leader();
+  const energy = lead >= 0 ? clamp((100 * gt.chargeOf(lead)) / Math.max(1, Number(weights.gate.chargeGoal) || 1), 0, 100) : 0;
+  const lvl = on ? weights.audio.musicVolume * (0.25 + 0.35 * (energy / 100) + (gt.phase === 'cutscene' ? 0.5 : gt.phase === 'lock' ? 0.25 : 0)) : 0;
   const now = sfx.ctx.currentTime;
   drone.g.gain.setTargetAtTime(lvl * 0.5, now, 0.4);
-  drone.f.frequency.setTargetAtTime(gt.phase === 'open' ? 1400 : 300 + gt.strength * 6, now, 0.5);
+  drone.f.frequency.setTargetAtTime(gt.phase === 'cutscene' ? 1400 : 300 + energy * 6, now, 0.5);
 }
 
 // ---------------------------------------------------------------- bloom (CPU)
@@ -322,8 +348,12 @@ let frames = 0;
 let fpsT = 0;
 let fps = 0;
 let audioRetry = 1;
-const perf = { update: 0, world: 0, hud: 0 };
+const perf = { update: 0, fight: 0, world: 0, hud: 0 };
 const mark = (k, ms) => (perf[k] += (ms - perf[k]) * 0.05);
+const kosOf = (id) => {
+  const v = gt.viewers.get(id);
+  return v ? v.kos : 0;
+};
 
 function frame(now) {
   requestAnimationFrame(frame);
@@ -345,20 +375,36 @@ function frame(now) {
   }
   updateAudio(dt);
   let t0 = performance.now();
+  koSeen.clear();
   gt.update(dt);
   let t1 = performance.now();
   mark('update', t1 - t0);
+
+  // world: portal, then fighters, projectiles and FX, then bloom
   wctx.setTransform(S, 0, 0, S, 0, 0);
   wctx.globalAlpha = 1;
   wctx.globalCompositeOperation = 'source-over';
   view.drawWorld(wctx, gt, weights, time, dt, S);
+  t0 = performance.now();
+  const worldMs = t0 - t1;
+  indexFighters();
+  drawFighters(wctx, gt.clash, gt.gates, S, time, { kosOf });
+  proj.maxActive = Math.max(50, Number(weights.seekers.maxActive) || 700);
+  proj.update(dt, proxy, fx, !!weights.seekers.smoke && quality.level < 1);
+  proj.draw(wctx);
+  fx.update(dt);
+  fx.drawWorld(wctx);
+  t1 = performance.now();
+  mark('fight', t1 - t0);
   if (weights.post.enabled && !noBloom && quality.level < 1) bloom();
   t0 = performance.now();
-  mark('world', t0 - t1);
+  mark('world', worldMs + (t0 - t1));
+
   hctx.setTransform(1, 0, 0, 1, 0, 0);
   hctx.clearRect(0, 0, hud.width, hud.height);
   hctx.setTransform(S, 0, 0, S, 0, 0);
   view.drawHud(hctx, gt, weights, time, dt, S, { now: new Date(), safe });
+  fx.drawTexts(hctx, FONT);
   mark('hud', performance.now() - t0);
 }
 
@@ -400,7 +446,7 @@ async function boot() {
   }
   last = performance.now();
   requestAnimationFrame(frame);
-  window.__gate = { gt, view, weights: () => weights, mock, fps: () => fps, perf: perfSummary, CLASS_COLORS };
+  window.__gate = { gt, view, fx, proj, weights: () => weights, mock, fps: () => fps, perf: perfSummary, quality: () => quality.level, CLASS_COLORS };
 }
 
 boot();
