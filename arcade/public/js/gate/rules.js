@@ -685,6 +685,13 @@ export class GateTerminal {
     const k = Math.max(1, Math.min(N, Math.round(g.litCount) || 3));
     if (this.nextLit) {
       this.lit = this.nextLit.slice();
+      // move the rotation past the host's trio so the next automatic trio shares no gate with it
+      for (let n = 0; n < N; n++) {
+        let clash = false;
+        for (let j = 0; j < k; j++) if (this.lit.includes((this.pointer + j) % N)) clash = true;
+        if (!clash) break;
+        this.pointer = (this.pointer + 1) % N;
+      }
     } else {
       this.lit = Array.from({ length: k }, (_, j) => (this.pointer + j) % N);
       this.pointer = (this.pointer + k) % N;

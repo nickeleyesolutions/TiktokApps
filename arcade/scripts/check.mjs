@@ -609,6 +609,18 @@ console.log('gate terminal');
     assert.equal(new Set(gt.lit).size, 3);
     assert.ok(gt.lit.slice(1).every((i) => !cur.includes(i)), 'padding skips the current trio');
   });
+  test('gate: the trio after a host-chosen trio shares no gate with it', () => {
+    const { gt, w } = mk();
+    gt.command({ type: 'gate:light', gates: [9] });
+    gt.command({ type: 'gate:end' });
+    run(gt, w.gate.lockSeconds + w.gate.emptyCutsceneSeconds + 0.2);
+    const host = [...gt.lit];
+    assert.deepEqual(host.slice(0, 1), [8]);
+    gt.command({ type: 'gate:end' });
+    run(gt, w.gate.lockSeconds + w.gate.emptyCutsceneSeconds + 0.2);
+    assert.equal(new Set(gt.lit).size, 3);
+    assert.ok(gt.lit.every((i) => !host.includes(i)), 'no gate repeats back to back');
+  });
   test('gate: round, end, skip, charge, clear commands', () => {
     const { gt } = mk();
     gt.command({ type: 'gate:charge', gate: gt.lit[1] + 1, value: 80 });
