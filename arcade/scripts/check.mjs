@@ -626,4 +626,162 @@ console.log('gate terminal');
   });
 }
 
+// ------------------------------------------------------ tiktok bridge retry policy
+console.log('tiktok bridge');
+{
+  const { TikTokBridge, classifyError } = await import('../src/tiktokBridge.js');
+  const blockedErr = () => new Error('Error connecting to WebSocket with message: DEVICE_BLOCKED');
+  const fake = (fail) => {
+    const seen = [];
+    const factory = (user, opts) => {
+      seen.push(opts);
+      return { on() {}, disconnect: async () => {}, connect: async () => { const e = fail(seen.length); if (e) throw e; return { roomId: '42', roomInfo: { status: 2 } }; } };
+    };
+    return { seen, factory };
+  };
+  const step = async (b) => {
+    clearTimeout(b.timer);
+    b.timer = null;
+    await b.open();
+  };
+  test('bridge: errors are classified (offline, blocked, rate limit, other)', () => {
+    assert.equal(classifyError(new Error("The requested user isn't online :(")), 'offline');
+    assert.equal(classifyError(blockedErr()), 'blocked');
+    assert.equal(classifyError(new Error('Too many connections started')), 'ratelimit');
+    assert.equal(classifyError(new Error('socket hang up')), 'error');
+  });
+  await (async () => {
+    const { seen, factory } = fake((n) => (n <= 5 ? blockedErr() : null));
+    const b = new TikTokBridge({ factory });
+    b.username = 'x';
+    b.wanted = true;
+    await b.open();
+    assert.equal(b.state.status, 'blocked');
+    assert.ok(b.state.retryInMs < 10000, 'first block: quick retry');
+    assert.equal(seen[0].clientPresets, undefined, 'first try uses the default preset');
+    await step(b);
+    assert.ok(seen[1].clientPresets && seen[1].clientPresets.device, 'retry after a block uses a new browser preset');
+    await step(b);
+    await step(b);
+    assert.ok(b.state.retryInMs >= 2.5 * 60000, 'after 3 quick retries it cools down for minutes');
+    await step(b);
+    assert.ok(b.state.retryInMs < 10000, 'then quick again with a fresh identity');
+    await step(b);
+    assert.equal(b.state.status, 'connected');
+    assert.equal(b.blocked, 0);
+    clearTimeout(b.timer);
+    b.wanted = false;
+    passed++;
+    console.log('  ok  bridge: DEVICE_BLOCKED gets quick retries with new presets, then a cooldown, then recovers');
+  })();
+  await (async () => {
+    // proxy set but the tunnel is down: next try goes direct; direct blocked: back to the proxy
+    const { seen, factory } = fake((n) => (n === 1 ? new Error('connect ECONNREFUSED 127.0.0.1:1080') : n === 2 ? blockedErr() : null));
+    const b = new TikTokBridge({ factory, proxy: 'socks5h://127.0.0.1:1080' });
+    b.username = 'x';
+    b.wanted = true;
+    await b.open();
+    assert.ok(seen[0].wsClientOptions && seen[0].wsClientOptions.agent, 'first try through the proxy');
+    await step(b);
+    assert.equal(seen[1].wsClientOptions, undefined, 'tunnel down: direct');
+    await step(b);
+    assert.ok(seen[2].wsClientOptions && seen[2].wsClientOptions.agent, 'direct blocked: proxy again');
+    assert.equal(b.state.status, 'connected');
+    clearTimeout(b.timer);
+    b.wanted = false;
+    passed++;
+    console.log('  ok  bridge: TIKTOK_PROXY falls back to direct when the tunnel is down');
+  })();
+  await (async () => {
+    const { factory } = fake(() => Object.assign(new Error('Rate Limited'), { name: 'SignatureRateLimitError', retryAfter: 90000 }));
+    const b = new TikTokBridge({ factory });
+    b.username = 'x';
+    b.wanted = true;
+    await b.open();
+    assert.ok(b.state.retryInMs >= 90000 * 0.85 && b.state.retryInMs <= 90000 * 1.15, 'waits the sign server Retry-After');
+    clearTimeout(b.timer);
+    b.wanted = false;
+    passed++;
+    console.log('  ok  bridge: sign-server rate limit waits Retry-After');
+  })();
+  // an event-emitting fake whose connect() resolves when the test says so
+  const liveFake = () => {
+    const conns = [];
+    const factory = (user, opts) => {
+      const h = {};
+      let done;
+      const c = {
+        user, opts, open: false, terminated: false,
+        on(ev, fn) { (h[ev] = h[ev] || []).push(fn); },
+        fire(ev, d) { (h[ev] || []).forEach((fn) => fn(d)); },
+        wsClient: { terminate() { c.terminated = true; } },
+        connect: () => new Promise((res, rej) => { done = { res, rej }; }),
+        finish(err) { if (err) done.rej(err); else { c.open = true; done.res({ roomId: '42', roomInfo: { status: 2 } }); } },
+        disconnect: async () => { c.open = false; },
+      };
+      conns.push(c);
+      return c;
+    };
+    return { conns, factory };
+  };
+  const { setTimeout: sleep } = await import('node:timers/promises'); // the simulation above fakes globalThis.setTimeout
+  const tick = () => sleep(5);
+  const until = async (cond) => { for (let i = 0; i < 400 && !cond(); i++) await tick(); };
+  await (async () => {
+    const { conns, factory } = liveFake();
+    const b = new TikTokBridge({ factory, proxy: 'socks5h://127.0.0.1:1080' });
+    let raw = 0;
+    b.on('raw', () => raw++);
+    b.connect('alice');
+    b.connect('bob');
+    await until(() => conns.length > 0);
+    await tick();
+    assert.equal(conns.length, 1, 'only the newest connect() opens a connection');
+    assert.equal(conns[0].user, 'bob');
+    conns[0].finish();
+    await tick();
+    assert.equal(b.state.status, 'connected');
+    const { WebcastEvent } = await import('tiktok-live-connector');
+    conns[0].fire(WebcastEvent.GIFT, {});
+    assert.equal(raw, 1, 'one gift, one event');
+    // Disconnect while a new attempt is still in its handshake: it must stay dead
+    await b.connect('carol');
+    await until(() => conns.length > 1);
+    const c = conns[conns.length - 1];
+    await b.disconnect();
+    c.finish();
+    await tick();
+    c.fire(WebcastEvent.GIFT, {});
+    assert.equal(raw, 1, 'a connection that finishes after disconnect feeds nothing');
+    assert.ok(c.terminated && !c.open, 'and is closed');
+    assert.equal(b.state.status, 'idle');
+    passed++;
+    console.log('  ok  bridge: overlapping connect/disconnect leaves exactly one live connection');
+  })();
+  await (async () => {
+    const { conns, factory } = liveFake();
+    const b = new TikTokBridge({ factory, proxy: 'socks5h://127.0.0.1:1080' });
+    await b.connect('x');
+    await until(() => conns.length > 0);
+    conns[0].finish(new Error('Connect Timeout Error'));
+    await tick();
+    assert.ok(conns[0].terminated, 'a failed handshake socket is terminated');
+    clearTimeout(b.timer);
+    b.timer = null;
+    b.open();
+    await until(() => conns.length > 1);
+    assert.equal(conns[1].opts.wsClientOptions, undefined, 'tunnel error: one try direct');
+    conns[1].finish(new Error('InvalidResponseError: room info'));
+    await tick();
+    clearTimeout(b.timer);
+    b.timer = null;
+    b.open();
+    await until(() => conns.length > 2);
+    assert.ok(conns[2].opts.wsClientOptions && conns[2].opts.wsClientOptions.agent, 'direct error: back to the tunnel');
+    await b.disconnect();
+    passed++;
+    console.log('  ok  bridge: a tunnel hiccup does not strand the bridge on the direct route');
+  })();
+}
+
 console.log(`\n${passed} checks passed`);

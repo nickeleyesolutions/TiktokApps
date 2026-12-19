@@ -251,6 +251,44 @@ bash ~/TiktokApps/arcade/deploy/director-link.sh --new
 
 Keep the link private: anyone with it can control the show.
 
+### TikTok connection blocked (DEVICE_BLOCKED)
+
+The director's Live source line says `blocked`, or the server log shows
+`Error connecting to WebSocket with message: DEVICE_BLOCKED`. TikTok refused the
+game server's connection to your room. The picture in LIVE Studio is not
+affected; chat, gifts and likes just do not reach the game until it connects.
+
+What the server does by itself: three quick retries, each with a new identity
+and a different desktop browser profile, then a pause of 3, 6, 10, then 15
+minutes before the next round, so it does not hammer TikTok or the free signing
+service. On Dec 19, 2026 it connected on its own after a run of blocks.
+
+If it keeps happening, the likely cause is the VM's Google Cloud IP (an
+inference: the same code connected 10 times out of 11 from another cloud
+machine). The fix is to send TikTok traffic out through your home internet with
+an SSH tunnel from the PC that runs LIVE Studio:
+
+1. On the PC, install the Google Cloud CLI (https://cloud.google.com/sdk/docs/install)
+   and run `gcloud init` once. Then, before each stream, open a terminal and keep this running:
+
+   ```bash
+   gcloud compute ssh instance-20261106-043611 --zone us-central1-c --project crystosi -- -N -R 1080
+   ```
+
+   `-R 1080` with one number gives the VM a SOCKS proxy on port 1080 that exits
+   through your PC (needs OpenSSH 7.6 or newer on the PC [citation needed for the
+   version Windows ships]).
+2. On the VM, once: `sudo nano /etc/arena/arena.env`, add the line
+   `TIKTOK_PROXY=socks5h://127.0.0.1:1080`, save, then
+   `sudo systemctl restart arena-server`.
+
+If the tunnel is not running, the server falls back to connecting directly, so
+leaving `TIKTOK_PROXY` set is safe. An http:// proxy URL works too.
+
+`SIGN_API_KEY` (a free Euler Stream key) raises the signing service's limits
+but does not change the IP TikTok sees, so on its own it is not expected to fix
+this.
+
 ### Switching versions (revert)
 
 `update.sh` takes an optional branch name. The branch `arena-v1-stable` is the

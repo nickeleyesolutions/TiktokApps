@@ -47,7 +47,7 @@ try {
 }
 // BROADCAST=1 (cloud VM): the director's Go live panel can start the stream.
 const broadcaster = process.env.BROADCAST === '1' ? new Broadcaster({ root: ROOT, port: PORT }) : null;
-const bridge = new TikTokBridge({ signApiKey: process.env.SIGN_API_KEY });
+const bridge = new TikTokBridge({ signApiKey: process.env.SIGN_API_KEY, proxy: process.env.TIKTOK_PROXY });
 const recorder = new Recorder(REC_DIR);
 const chatbot = new ChatBot();
 const normLive = createNormalizer();

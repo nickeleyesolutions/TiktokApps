@@ -18,7 +18,7 @@ node server.js --record        # write every event to recordings/*.jsonl
 node server.js --replay recordings/FILE.jsonl --speed 2 --loop
 ```
 
-Env: `PORT`, `TIKTOK_USERNAME`, `SIGN_API_KEY` (Euler Stream key, optional),
+Env: `PORT`, `TIKTOK_USERNAME`, `SIGN_API_KEY` (Euler Stream key, optional), `TIKTOK_PROXY` (socks5h:// or http:// proxy for TikTok traffic, see DEVICE_BLOCKED notes),
 `DIRECTOR_KEY` (locks /director and stage controls behind `?key=`),
 `AVATAR_HOSTS` (extra TikTok image CDN hosts for the avatar proxy).
 
@@ -211,6 +211,14 @@ launch angle in `combat.js`; seekers and FX are position-agnostic.
   - Enochian letter names: English Wikipedia's table (https://en.wikipedia.org/wiki/Enochian), with spellings cross-checked against Wikimedia Commons Category:Enochian letters. Not checked against Dee's manuscript table [citation needed]: the reproduction Wikipedia cites (The Magickal Review) now serves unrelated content. Enochian has no Unicode code points (no proposal found; Unicode SMP roadmap does not list it).
   - Real Enochian glyph outlines exist as CC BY-SA 4.0 SVGs on Wikimedia Commons (author Лорд Алекс, 2018; license checked on 4 of 22 file pages). Using them would need an attribution line and share-alike for the data, so the ring uses procedural glyphs instead. The public-domain manuscript image (Sloane MS 3188 f.104) is the alternative: https://commons.wikimedia.org/wiki/File:Enochian_letters_(1583_manuscript).png
   - STARGATE, STARGATE SG-1 and STARGATE ATLANTIS are live U.S. registrations owned by Metro-Goldwyn-Mayer Studios (USPTO TSDR, e.g. https://tsdr.uspto.gov/statusview/sn75296937 and https://tsdr.uspto.gov/statusview/sn77699311). MAJESTIC 12 is a live registration (Exis, LLC, Class 9 game software): https://tsdr.uspto.gov/statusview/sn85341945 . Whether any design mark covers the ring prop, and copyright in the prop itself, were not researched [citation needed].
+
+- TikTok DEVICE_BLOCKED (checked Dec 19, 2026; source reading plus experiments from this sandbox):
+  - TikTok's WebSocket server rejects the upgrade and names the reason in the `handshake-msg` header; tiktok-live-connector 2.5.0 only copies it into the error (`node_modules/tiktok-live-connector/dist/lib-DWhiWLli.js`, `setupWebsocket`). 2.6.0 (npm latest, 2026-12-10) handles it the same way.
+  - The WebSocket ttwid comes from the Euler sign server (`x-set-tt-cookie`) together with the signed URL; swapping in a locally fetched ttwid gave `illegal secret key`, so the cookie cannot be replaced. Each new `TikTokLiveConnection` already gets a fresh one.
+  - Default presets are fixed (`Devices[6]`, en-DE) unless `clientPresets` or `RANDOMIZE_TIKTOK_DEVICE=true`; the bridge switches presets after a block.
+  - Euler's anonymous tier answered 5/min, 30/h, 100/day on its rate-limit endpoint during the experiment; hence the long cooldowns.
+  - From this sandbox (cloud egress) 10 of 11 fresh connects worked; on the GCP VM 22 in a row were blocked, then it connected. Blaming the VM IP is an inference. Other connectors (PirateTok live-go/py/ex, live-java) rotate ttwid + user agent and retry after 2 s (https://pkg.go.dev/github.com/PirateTok/live-go/connection); isaackogan/TikTokLive raises `WebcastBlockedError` and does not retry. None documents datacenter IPs as the cause.
+  - `TIKTOK_PROXY` (socks5h:// or http://) routes both the HTTP and WebSocket traffic (connector README, "Proxied Connection"); the documented setup is an SSH reverse SOCKS tunnel from the home PC.
 
 ## Ideas backlog
 
