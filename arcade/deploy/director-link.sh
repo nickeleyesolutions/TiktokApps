@@ -25,6 +25,12 @@ fi
 if [ -z "$HOST" ]; then
   HOST=${IP:+${IP//./-}.sslip.io}
 fi
+if [ -f /etc/caddy/Caddyfile ] && ! grep -Eq 'reverse_proxy[[:space:]]+(127\.0\.0\.1|localhost):3000' /etc/caddy/Caddyfile; then
+  echo "WARNING: Caddy does not send the HTTPS address to the game (port 3000):"
+  grep -E 'reverse_proxy' /etc/caddy/Caddyfile | sed 's/^/    /'
+  echo "Every page will say not found. Fix it with:"
+  echo "  sudo bash ~/TiktokApps/arcade/deploy/https-setup.sh"
+fi
 [ -n "$HOST" ] || HOST="YOUR-SERVER-ADDRESS"
 
 if [ "${1:-}" = "--new" ]; then
