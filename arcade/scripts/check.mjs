@@ -731,6 +731,47 @@ console.log('gate terminal');
     assert.equal(gt.chargeOf(a), 0);
     assert.equal(gt.viewers.get('e').coins, 0);
   });
+
+  const { Clash } = await import('../public/js/gate/clash.js');
+  const mkClash = () => { const w = clone(DEFAULT_WEIGHTS); const kos = []; const atk = []; const c = new Clash({ weights: () => w, onKo: (...a) => kos.push(a), onAttack: (a) => atk.push(a) }); return { c, w, kos, atk }; };
+  const step = (c, s) => { for (let i = 0; i < s * 20; i++) c.update(0.05); };
+  test('clash: wardens fill each lit gate; joiners replace wardens; extras go to reserve', () => {
+    const { c, w } = mkClash();
+    c.setLit([0, 4, 8]);
+    assert.equal(c.fighters.filter((f) => f.gi === 4).length, w.gate.minFighters);
+    c.add(4, { id: 'a', name: 'A', avatar: '', cls: 0 });
+    assert.equal(c.fighters.filter((f) => f.gi === 4 && f.warden).length, w.gate.minFighters - 1);
+    for (let i = 0; i < 20; i++) c.add(4, { id: 'm' + i, name: 'M', avatar: '', cls: 0 });
+    assert.equal(c.fighters.filter((f) => f.gi === 4).length, w.gate.maxFightersPerCrew);
+    assert.ok(c.reserve.get(4).length > 0);
+  });
+  test('clash: same inputs give the same KOs (deterministic)', () => {
+    const run1 = () => { const { c, kos } = mkClash(); c.setLit([1, 2, 3]); c.add(1, { id: 'x', name: 'X', avatar: '', cls: 0 }); c.volley(1, 'x', 12, 6); step(c, 20); return JSON.stringify(kos); };
+    assert.equal(run1(), run1());
+    assert.ok(JSON.parse(run1()).length > 0);
+  });
+  test('clash: a huge volley is bounded and keeps its total damage', () => {
+    const { c, w, atk } = mkClash();
+    c.setLit([1, 2, 3]);
+    c.volley(1, 'x', 99 * 24, w.gate.seekerDamage);
+    const mine = atk.filter((a) => a.source === 'seeker');
+    assert.ok(mine.length <= w.gate.maxVolley);
+    assert.ok(Math.abs(mine.reduce((s, a) => s + a.dmg, 0) - 99 * 24 * w.gate.seekerDamage) < 1e-6);
+  });
+  test('clash: KOs report the killer gate and source; seeker KOs are tagged seeker', () => {
+    const { c, kos } = mkClash();
+    c.setLit([5, 6, 7]);
+    c.volley(5, 'g', 24, 100);
+    step(c, 3);
+    assert.ok(kos.some(([gi, , , src]) => gi === 5 && src === 'seeker'));
+  });
+  test('clash: no readable fighter sits in the button column', () => {
+    const { c } = mkClash();
+    c.setLit([0, 1, 2]);
+    for (let i = 0; i < 12; i++) c.add(1, { id: 'r' + i, name: 'R', avatar: '', cls: 0 });
+    step(c, 5);
+    assert.ok(c.fighters.every((f) => !(f.y >= 640 && f.x >= 632)));
+  });
 }
 
 // ------------------------------------------------------ tiktok bridge retry policy
