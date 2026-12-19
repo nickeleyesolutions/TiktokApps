@@ -1,5 +1,6 @@
 node_modules/
 config/weights.json
+config/show.json
 data/
 recordings/*.jsonl
 dist/

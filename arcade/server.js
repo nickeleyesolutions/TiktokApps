@@ -24,6 +24,8 @@ import { createAvatarHandler } from './src/avatarProxy.js';
 import { Broadcaster } from './src/broadcaster.js';
 import { ChatBot } from './src/chatbot.js';
 import { gateOwnerCommand } from './src/gateCommands.js';
+import { ShowStore, parseShowCommand } from './src/showStore.js';
+import { showUrl } from './public/js/shared/shows.js';
 import { createNormalizer } from './public/js/shared/normalizer.js';
 import { MockDriver } from './public/js/shared/mock.js';
 
@@ -40,6 +42,7 @@ const ASSET_DIR = path.join(ROOT, 'public', 'assets');
 const HALL_FILE = path.join(ROOT, 'data', 'hall.json');
 
 const weights = new WeightsStore(path.join(ROOT, 'config', 'weights.json'));
+const showStore = new ShowStore(path.join(ROOT, 'config', 'show.json'));
 let VERSION = 'dev';
 try {
   VERSION = fs.readFileSync(path.join(ROOT, 'VERSION'), 'utf8').trim();
@@ -63,6 +66,12 @@ try {
 
 const app = express();
 app.disable('x-powered-by');
+// The stream's page: whichever show the host picked, with the query kept and
+// via=show added so the page knows to follow later picks.
+app.get('/show', (req, res) => {
+  const q = req.originalUrl.includes('?') ? req.originalUrl.slice(req.originalUrl.indexOf('?') + 1) : '';
+  res.redirect(302, showUrl(showStore.get(), q));
+});
 app.use(express.static(path.join(ROOT, 'public'), { extensions: ['html'] }));
 app.use('/fonts', express.static(path.join(ROOT, 'node_modules', '@fontsource')));
 app.get('/avatar', createAvatarHandler(path.join(ROOT, 'data', 'avatar-cache')));
@@ -99,6 +108,8 @@ app.get('/api/health', (_req, res) =>
     broadcast: broadcaster ? { status: broadcaster.state.status, fps: broadcaster.state.fps, bitrate: broadcaster.state.bitrate, speed: broadcaster.state.speed, res: broadcaster.state.res } : 'disabled',
     stage: lastStatus ? { fps: lastStatus.fps, res: lastStatus.res, cpuMs: lastStatus.perf && lastStatus.perf.total, quality: lastStatus.quality, round: lastStatus.round, dimension: lastStatus.dimension, seenSecondsAgo: Math.round((Date.now() - lastStatusAt) / 1000) } : null,
     gate: lastGate ? gateHealth(lastGate) : null,
+    show: showStore.get(),
+    classic: lastClassic ? { phase: lastClassic.phase, fps: lastClassic.fps, res: lastClassic.res, seenSecondsAgo: Math.round((Date.now() - lastClassicAt) / 1000) } : null,
   })
 );
 
@@ -127,8 +138,25 @@ let lastStatus = null; // arena stage (/)
 let lastStatusAt = 0;
 let lastGate = null; // gate terminal stage (/gate)
 let lastGateAt = 0;
-// The status the chat bot talks about: the gate page while one is open, else the arena.
-const liveStatus = () => (lastGate && Date.now() - lastGateAt < 5000 ? lastGate : lastStatus);
+let lastClassic = null; // Ascension Classic stage (/gate-classic)
+let lastClassicAt = 0;
+// The status the chat bot talks about: whichever page reported most recently
+// within 5 s (Ascension Time or Classic), else the arena.
+const liveStatus = () => {
+  const now = Date.now();
+  const gateOn = lastGate && now - lastGateAt < 5000;
+  const classicOn = lastClassic && now - lastClassicAt < 5000;
+  if (gateOn && classicOn) return lastClassicAt > lastGateAt ? lastClassic : lastGate;
+  return classicOn ? lastClassic : gateOn ? lastGate : lastStatus;
+};
+
+// Pick the show: save it and tell every stage and director.
+function setShow(id) {
+  if (!showStore.set(id)) return false;
+  io.to('stage').to('director').emit('show', { show: showStore.get() });
+  console.log(`[show] ${showStore.get()}`);
+  return true;
+}
 const replayer = new Replayer((evt) => publish(evt, 'replay'));
 
 function publish(evt, source) {
@@ -273,6 +301,12 @@ function handleOwnerCommand(evt) {
       weights.patch(p, v === 'true' ? true : v === 'false' ? false : Number.isFinite(num) ? num : v);
       break;
     }
+    case 'show': {
+      // owner-only: handleOwnerCommand is reached only after isOwner() passed above
+      const sc = parseShowCommand(rest);
+      if (sc) setShow(sc.show);
+      break;
+    }
     case 'say':
       stage({ type: 'announce', text: rest.join(' ').slice(0, 120) });
       break;
@@ -309,6 +343,7 @@ function attachControls(socket) {
     else if (m.kind === 'gift') mock.gift(String(m.gift), team, n);
     else if (m.kind === 'chat') mock.chat(team, String(m.text || '').slice(0, 120));
   });
+  socket.on('show:set', (m) => m && typeof m.show === 'string' && setShow(m.show));
   socket.on('chaos', (level) => mock.chaos(String(level)));
   socket.on('broadcast:start', (o = {}) => broadcaster && broadcaster.start(o));
   socket.on('broadcast:stop', () => broadcaster && broadcaster.stop());
@@ -348,6 +383,8 @@ io.on('connection', (socket) => {
     socket.emit('recordings', { list: listRecordings(REC_DIR), recording: recorder.active, file: path.basename(recorder.file || ''), replaying: replayer.active });
     if (lastStatus) socket.emit('status', lastStatus);
     if (lastGate) socket.emit('gate', lastGate);
+    if (lastClassic) socket.emit('classic', lastClassic);
+    socket.emit('show', { show: showStore.get() });
     socket.emit('chatbot', chatbot.state);
     socket.on('chatbot:next', () => chatbot.nextSuggestion(liveStatus(), weights.data));
 
@@ -357,9 +394,16 @@ io.on('connection', (socket) => {
     socket.emit('version', VERSION);
     if (!DIRECTOR_KEY || socket.handshake.query.key === DIRECTOR_KEY) attachControls(socket);
     socket.emit('weights', weights.data);
+    socket.emit('show', { show: showStore.get() });
     socket.emit('hall', hall);
     socket.on('status', (s) => {
       if (!s || typeof s !== 'object') return;
+      if (s.mode === 'gate-classic') {
+        lastClassic = s;
+        lastClassicAt = Date.now();
+        io.to('director').emit('classic', s);
+        return;
+      }
       if (s.mode === 'gate') {
         lastGate = s;
         lastGateAt = Date.now();

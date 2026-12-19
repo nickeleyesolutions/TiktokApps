@@ -78,7 +78,20 @@ export function buildGateMessages(s, w) {
   return out;
 }
 
+// Chat lines while Ascension Classic is live: evergreen only (no arena, no
+// new-gate lines), one descriptive gift line, nothing that asks for gifts.
+export function buildClassicMessages(s, w) {
+  const g = (w && w.gateClassic) || {};
+  const out = [];
+  const add = (text, prio = 1) => out.push({ text: cut(text), prio, key: cut(text) });
+  add(`Welcome to ${g.title || 'ASCENSION'}! Type a gate number to pick where you go.`);
+  add('Taps, chat and shares add strength to the portal.');
+  add('Gifts raise your on-screen badge and move you up the line.');
+  return out;
+}
+
 export function buildMessages(status, w) {
+  if (status && status.mode === 'gate-classic') return buildClassicMessages(status, w);
   if (status && status.mode === 'gate') return buildGateMessages(status, w);
   const out = [];
   const add = (text, prio = 1) => out.push({ text: text.slice(0, MAX_LEN), prio, key: text.slice(0, MAX_LEN) });

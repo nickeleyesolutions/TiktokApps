@@ -1503,12 +1503,22 @@ console.log('gate classic');
 
   test('classic: commands for the new portal are ignored', () => {
     const { gt } = mk();
+    // seed a held seat and some strength, so each command could change something
+    gt.handle(chat('kat', '5'));
+    gt.handle(gift('kat', 1, 5)); // a gift boards the viewer
+    gt.command({ type: 'classic:strength', value: 40 });
+    assert.equal(gt.line.length, 1, 'seeded: one in line');
+    assert.equal(gt.strength, 40, 'seeded: strength');
     const before = JSON.stringify(gt.status());
+    assert.ok(before.includes('"strength":40'), 'status carries the seeded strength');
     gt.command({ type: 'gate:round' });
     gt.command({ type: 'gate:depart' });
     gt.command({ type: 'gate:dial', gate: 3 });
     gt.command({ type: 'gate:strength', value: 0 });
     gt.command({ type: 'gate:clear' });
+    gt.command({ type: 'gate:time', text: 'X' });
+    assert.equal(gt.line.length, 1);
+    assert.equal(gt.strength, 40);
     assert.equal(JSON.stringify(gt.status()), before);
   });
   const { migrateWeights } = await import('../src/weightsStore.js');
@@ -1745,6 +1755,75 @@ console.log('tiktok bridge');
     passed++;
     console.log('  ok  bridge: a tunnel hiccup does not strand the bridge on the direct route');
   })();
+}
+
+// ------------------------------------------------------ show switcher (server side)
+console.log('show switcher');
+{
+  const { SHOWS, SHOW_IDS, showId, showUrl, pageShow } = await import('../public/js/shared/shows.js');
+  const { ShowStore, parseShowCommand } = await import('../src/showStore.js');
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const pathMod = await import('node:path');
+  test('show: table has the three shows in order', () => {
+    assert.deepEqual(SHOW_IDS, ['arena', 'time', 'classic']);
+    assert.equal(SHOWS.classic.path, '/gate-classic');
+    assert.equal(SHOWS.time.label, 'Ascension Time');
+    assert.equal(pageShow('/gate'), 'time');
+    assert.equal(pageShow('/gate-classic'), 'classic');
+    assert.equal(pageShow('/'), 'arena');
+    assert.equal(pageShow('/anything'), 'arena');
+  });
+  test('show: ids, aliases and bad words', () => {
+    assert.equal(showId('Classic'), 'classic'); assert.equal(showId('old'), 'classic');
+    assert.equal(showId('new'), 'time'); assert.equal(showId('a'), 'arena'); assert.equal(showId('lottery'), null);
+    assert.equal(showId('ascension'), 'time'); assert.equal(showId('gate'), 'time');
+    assert.equal(showId(undefined), null); assert.equal(showId(''), null);
+  });
+  test('show: url keeps the query and sets via once', () => {
+    assert.equal(showUrl('time', 'obs&lite&res=1080&key=K'), '/gate?obs=&lite=&res=1080&key=K&via=show');
+    assert.equal(showUrl('arena', 'obs&via=show'), '/?obs=&via=show');
+    assert.equal(showUrl('classic', new URLSearchParams('obs&via=show&via=show')), '/gate-classic?obs=&via=show');
+    assert.equal(showUrl('nope', ''), '/?via=show', 'unknown id falls back to arena');
+    assert.equal(showUrl('time', ''), '/gate?via=show');
+  });
+  test('show: store defaults, persists, rejects unknown, survives a bad file', () => {
+    const dir = fs.mkdtempSync(pathMod.join(os.tmpdir(), 'show-'));
+    const f = pathMod.join(dir, 'sub', 'show.json');
+    assert.equal(new ShowStore(f).get(), 'arena');
+    const st = new ShowStore(f);
+    assert.equal(st.set('classic'), true);
+    assert.equal(new ShowStore(f).get(), 'classic');
+    assert.equal(st.set('nope'), false);
+    assert.equal(st.get(), 'classic');
+    assert.equal(new ShowStore(f).get(), 'classic');
+    fs.writeFileSync(f, '{bad');
+    assert.equal(new ShowStore(f).get(), 'arena');
+    fs.writeFileSync(f, JSON.stringify({ show: 'lottery' }));
+    assert.equal(new ShowStore(f).get(), 'arena', 'unknown id in the file reads as arena');
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  test('show: !show parser', () => {
+    assert.equal(parseShowCommand(['time']).show, 'time');
+    assert.equal(parseShowCommand(['Old']).show, 'classic');
+    assert.deepEqual(parseShowCommand(['arena']), { type: 'show:set', show: 'arena' });
+    assert.equal(parseShowCommand([]), null);
+    assert.equal(parseShowCommand(['xyz']), null);
+  });
+  const { buildMessages } = await import('../src/chatbot.js');
+  test('chat bot: a classic status gets evergreen lines only', () => {
+    const w = clone(DEFAULT_WEIGHTS);
+    const s = { mode: 'gate-classic', phase: 'boarding', gate: 3, dest: 'X', t: 30, line: 5, strength: 40, tier: 1, capacity: 10 };
+    const msgs = buildMessages(s, w);
+    assert.ok(msgs.length > 0);
+    assert.equal(msgs.filter((m) => /gift|coin/i.test(m.text)).length, 1, 'one gift line');
+    for (const m of msgs) {
+      assert.ok(m.text.length <= 150, m.text);
+      assert.ok(!/\b(bet|jackpot|raffle|lottery|ticket|payment|donate)\b/i.test(m.text), m.text);
+      assert.ok(!/ARCADE ARENA|team|dimension|BOSS|HAPPY HOUR|Round \d|lit \(|Gates? \d/i.test(m.text), m.text);
+      assert.ok(m.prio <= 1, 'no live-moment lines');
+    }
+  });
 }
 
 console.log(`\n${passed} checks passed`);

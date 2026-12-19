@@ -59,7 +59,7 @@ export class Broadcaster extends EventEmitter {
       RES_H: String(r.h),
       FPS: '30',
       VBITRATE: process.env.VBITRATE || r.bitrate,
-      STAGE_URL: `http://localhost:${this.port}/?obs`,
+      STAGE_URL: `http://localhost:${this.port}/show?obs`,
     };
     this.set({ status: 'starting', res: `${r.w}x${r.h}`, error: '', fps: 0, since: Date.now() });
     const p = spawn('bash', [this.script], { env, stdio: ['ignore', 'ignore', 'pipe'] });
