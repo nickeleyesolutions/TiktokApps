@@ -87,9 +87,16 @@ const gt = new GateTerminal({
       view.round(lit);
       proj.clear();
     },
+    // legend and scoreboard rows flash on the matching action
     charge: (gi, pts, src) => {
-      if (src === 'tap' || src === 'share' || src === 'follow') view.pulse('power');
+      if (src === 'tap' || src === 'share') view.pulse(src);
     },
+    join: (m, gi, how) => {
+      view.pulse('row' + gi);
+      if (how === 'pick') view.pulse('pick');
+      else if (how === 'tap' || how === 'share') view.pulse(how);
+    },
+    remember: () => view.pulse('pick'),
     attack: (a) => {
       const col = gateColor(a.gi);
       const travel = Math.max(0.05, Number(weights.gate.attackTravel) || 0.35);
@@ -116,8 +123,9 @@ const gt = new GateTerminal({
         fx.text(f.x, f.y - 28, 'KO', gateColor(gi), 16);
       }
     },
-    gift: (v, gi, n) => {
+    gift: (v, gi, n, name, up) => {
       view.pulse('gift');
+      if (up) view.pulse('cls' + v.cls);
       if (gi !== null || !(n > 0)) return;
       // lock / cutscene: a celebration volley into the portal (cosmetic; the value is banked)
       const col = gt.last ? gateColor(gt.last.gate) : '#ffd34a';

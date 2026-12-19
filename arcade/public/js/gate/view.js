@@ -1,17 +1,19 @@
 // Gate Terminal renderer. Two layers, like the arena:
 //   world (2D, gets a soft CPU bloom): sky, sigil, floor, ring, event horizon, hologram,
 //     charge arcs, station mouths, slam / lock / cutscene beats, motes
-//   hud   (2D, crisp): ticker, clock, banners, legend
+//   hud   (2D, crisp): ticker, clock + round timer, scoreboard, HOW TO PLAY legend,
+//     banners, last-10 s countdown, cutscene card
 // Fighters (fighters.js), projectiles and FX are drawn by main.js between them.
 // All coordinates are 720 x 1280 design units. Safe zones (see CLAUDE.md):
 // TikTok header y 0-96, chat x 0-470 from y 860, buttons x 632+ from y 640, bottom bar y 1190+.
 import { W, H, TAU, clamp, rgba, mix, easeOutBack, easeOutCubic, easeInOutCubic, roundRectPath } from '../util.js';
 import { TEXT } from '../textcache.js';
 import { glyphCanvas, GLYPH_COUNT } from './glyphs.js';
-import { CLASS_COLORS, clockParts } from './rules.js';
+import { CLASS_COLORS, CLASS_NAMES, clockParts } from './rules.js';
 import { STATIONS } from './clash.js';
 import { memberSprite, MEMBER_HALF } from './fighters.js';
 
+// public/js/gate/clash.js mirrors GX, GY, HR and MOUTH_R in its crew layout: change both together.
 export const GX = 360;
 export const GY = 610;
 export const R = 190; // ring radius (seal circle)
@@ -30,13 +32,17 @@ const clock = (t) => {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 };
 const ramp = (t, a, b) => clamp((t - a) / (b - a), 0, 1);
+const MOTE_STEPS = 6; // alpha steps for batched motes
 
 export class GateView {
   constructor(fx = null) {
     this.fx = fx; // shared FX pool (main.js), for shockwave rings
     this.banners = [];
-    this.flash = Object.create(null);
+    this.flash = Object.create(null); // legend / scoreboard row key -> flash 1..0 (pulse())
+    this.fitE = []; // scratch for fit()
+    this.hudA = 1; // HUD alpha this frame (dims in the cutscene)
     this.motes = [];
+    this.moteBatch = new Map(); // colour -> Path2D per alpha step, rebuilt each frame
     this.mouths = new Map(); // gi -> { o: open 0..1, s: s since slam (-1 = none), l: s since lock (-1) }
     this.fighters = []; // last drawn roster (clash.clear() swaps the array, this keeps the old one for slam)
     this.lit = [];
@@ -229,17 +235,30 @@ export class GateView {
     ctx.drawImage(this.bg, 0, 0, W, H);
   }
 
-  // Cutscene clock: { e: seconds in, dur, scale }.
+  // Cutscene clock: { e: seconds in, dur, s: beat time, empty, scale, warp, settle }.
+  // The beats are designed for a 12 s cutscene; s = e * 12 / dur maps any
+  // length (director slider 5..20 s) onto them, so a short cutscene still
+  // settles instead of snapping. The empty cutscene keeps its own timing (s = e).
+  // dur is fixed when the cutscene starts, so a slider move mid-cutscene cannot jump it.
   cutClock(gt, gw) {
     const cs = this.cs;
     if (gt.phase !== 'cutscene' || !cs) return null;
     const empty = !!cs.result.empty;
-    const dur = Math.max(0.1, Number(empty ? gw.emptyCutsceneSeconds : gw.cutsceneSeconds) || (empty ? 5 : 12));
+    if (!(cs.dur > 0)) {
+      const want = Number(empty ? gw.emptyCutsceneSeconds : gw.cutsceneSeconds) || (empty ? 5 : 12);
+      cs.dur = Math.max(0.1, want, gt.t);
+    }
+    const dur = cs.dur;
     const e = clamp(dur - gt.t, 0, dur);
-    const up = easeInOutCubic(ramp(e, 0, 2));
-    const settleAt = empty ? dur - 2 : 10;
-    const down = easeInOutCubic(ramp(e, settleAt, settleAt + 2));
-    return { e, dur, empty, scale: 1 + 0.9 * up * (1 - down), warp: empty ? 0 : ramp(e, 7, 7.25) * (1 - ramp(e, 9.5, 10)), settle: down };
+    if (empty) {
+      const up = easeInOutCubic(ramp(e, 0, Math.min(2, dur * 0.4)));
+      const down = easeInOutCubic(ramp(e, Math.max(dur * 0.6, dur - 2), dur));
+      return { e, dur, s: e, empty, scale: 1 + 0.9 * up * (1 - down), warp: 0, settle: down };
+    }
+    const s = (e * 12) / dur;
+    const up = easeInOutCubic(ramp(s, 0, 2));
+    const down = easeInOutCubic(ramp(s, 10, 12));
+    return { e, dur, s, empty, scale: 1 + 0.9 * up * (1 - down), warp: ramp(s, 7, 7.25) * (1 - ramp(s, 9.5, 10)), settle: down };
   }
 
   drawWorld(ctx, gt, w, time, dt, S) {
@@ -441,10 +460,10 @@ export class GateView {
     this.drawMouths(ctx, gt, time, dt, cut);
     if (cut) this.drawStream(ctx, cut, leadCol, time, S);
 
-    // motes
+    // motes: one Path2D per colour and alpha step (CLAUDE.md rule 9)
     if (Math.random() < 0.06 * energy + warp * 0.8) this.mote(col);
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
+    const batch = this.moteBatch;
+    for (const steps of batch.values()) steps.fill(null);
     for (let k = this.motes.length - 1; k >= 0; k--) {
       const m = this.motes[k];
       m.t += dt;
@@ -466,10 +485,27 @@ export class GateView {
       }
       m.x += m.vx * dt;
       m.y += m.vy * dt;
-      ctx.globalAlpha = m.pull ? Math.min(1, (m.life - m.t) * 2) : 1 - m.t / m.life;
-      ctx.fillStyle = m.color;
+      const a = m.pull ? Math.min(1, (m.life - m.t) * 2) : 1 - m.t / m.life;
+      if (a <= 0) continue;
+      const step = Math.min(MOTE_STEPS - 1, Math.floor(a * MOTE_STEPS));
+      let steps = batch.get(m.color);
+      if (!steps) {
+        if (batch.size > 32) batch.clear(); // colours come from the gate list: a small set
+        batch.set(m.color, (steps = new Array(MOTE_STEPS).fill(null)));
+      }
+      const p = steps[step] || (steps[step] = new Path2D());
       const s = m.pull ? 5 : 3;
-      ctx.fillRect(m.x - s / 2, m.y - s / 2, s, s);
+      p.rect(m.x - s / 2, m.y - s / 2, s, s);
+    }
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (const [color, steps] of batch) {
+      ctx.fillStyle = color;
+      for (let i = 0; i < MOTE_STEPS; i++) {
+        if (!steps[i]) continue;
+        ctx.globalAlpha = (i + 1) / MOTE_STEPS;
+        ctx.fill(steps[i]);
+      }
     }
     ctx.restore();
   }
@@ -614,7 +650,7 @@ export class GateView {
           continue;
         }
       }
-      if (cut) alpha = 1 - ramp(cut.e, 0.3, 1.8); // the growing portal takes over
+      if (cut) alpha = 1 - ramp(cut.s, 0.3, 1.8); // the growing portal takes over
       if (alpha <= 0 || r < 1) continue;
       const k = gt.phase === 'round' ? clamp(gt.chargeOf(gi) / goal, 0, 1.5) : 1.2;
       const lockFlare = m.l >= 0 ? Math.max(0, 1 - m.l / 0.8) : 0;
@@ -689,7 +725,7 @@ export class GateView {
     const step = cs.n > 1 ? Math.min(0.35, 3.3 / (cs.n - 1)) : 0;
     const members = cs.result.members;
     for (let i = 0; i < cs.n; i++) {
-      const u = (cut.e - 2 - i * step) / T;
+      const u = (cut.s - 2 - i * step) / T;
       if (u < 0 || u >= 1) {
         if (u >= 1 && !cs.arrived[i]) {
           cs.arrived[i] = 1;
@@ -708,8 +744,8 @@ export class GateView {
       ctx.drawImage(memberSprite(m, col, S), x - h, y - h, h * 2, h * 2);
       ctx.globalAlpha = 1;
     }
-    if (cs.extra > 0 && cut.e >= 6 && cut.e < 10) {
-      const a = Math.min(1, (cut.e - 6) * 3, (10 - cut.e) * 3);
+    if (cs.extra > 0 && cut.s >= 6 && cut.s < 10) {
+      const a = Math.min(1, (cut.s - 6) * 3, (10 - cut.s) * 3);
       ctx.globalAlpha = a;
       TEXT.draw(ctx, `+${cs.extra}`, GX, GY + 4, ORB(900, 44), 44, '#ffffff', 6, '#05030c');
       ctx.globalAlpha = 1;
@@ -747,23 +783,61 @@ export class GateView {
     ctx.stroke();
   }
 
+  // Cached text (TEXT) laid out in a row and squeezed horizontally, never
+  // shrunk, when it would run past maxW. parts: [[str, font, size, color], ...].
+  // align 'left' | 'center' | 'right' at x; y is the vertical centre.
+  fit(ctx, parts, x, y, maxW, align = 'left', outline = 0) {
+    let tw = 0;
+    const es = this.fitE;
+    es.length = 0;
+    for (const [str, font, size, color] of parts) {
+      const e = TEXT.get(str, font, size, color, outline, '#05030c');
+      es.push(e);
+      tw += e.w - outline * 2 - 4;
+    }
+    const sx = tw > maxW ? maxW / tw : 1;
+    let cx = align === 'left' ? x : align === 'right' ? x - tw * sx : x - (tw * sx) / 2;
+    for (const e of es) {
+      const pad = outline + 2;
+      ctx.drawImage(e.cv, cx - pad * sx, y - e.h / 2, e.w * sx, e.h);
+      cx += (e.w - pad * 2) * sx;
+    }
+    return tw * sx;
+  }
+
   drawHud(ctx, gt, w, time, dt, S, extra = {}) {
     const gw = w.gate;
     for (const k in this.flash) this.flash[k] = Math.max(0, this.flash[k] - dt * 1.5);
+    // cutscene: everything outside the card dims to 35%
+    const cut = this.cutClock(gt, gw);
+    let dim = 1;
+    if (cut) {
+      const u = (cut.e * 12) / cut.dur;
+      dim = 1 - 0.65 * ramp(u, 0, 0.5) * (1 - ramp(u, 11.6, 12));
+    }
+    this.hudA = dim;
+    ctx.globalAlpha = dim;
     this.drawTicker(ctx, gt, gw, dt);
     this.drawClock(ctx, gt, gw, time, extra.now);
-    // Task 7 rewrites: scoreboard (crew bars), timer, legend rows
-    this.drawBanners(ctx, dt);
-    this.drawLegend(ctx, gt, gw, time);
+    this.drawScoreboard(ctx, gt, gw, time);
+    this.drawLegend(ctx, gt, gw);
+    ctx.globalAlpha = 1;
+    const countdown = gt.phase === 'round' && gt.t > 0 && gt.t <= 10;
+    this.drawBanners(ctx, dt, countdown ? 470 : GY - 6);
+    if (countdown) this.drawCountdown(ctx, gt);
+    if (cut) this.drawCutCard(ctx, gt, cut);
     if (extra.safe) this.drawSafe(ctx);
   }
 
   drawTicker(ctx, gt, gw, dt) {
     const items = [];
     if (gw.motto) items.push(`"${gw.motto}"  ${gw.mottoRef || ''}`.trim());
-    items.push('TYPE 1 TO 13 IN CHAT TO PICK YOUR GATE');
-    // Task 7 rewrites: arrivals / travelers came from the removed boarding model
-    items.push('PASSES, CLASSES AND GATES ARE ON-SCREEN THANK-YOU EFFECTS ONLY');
+    items.push('TYPE A LIT GATE NUMBER TO JOIN ITS CREW');
+    items.push("TAP TO JOIN THE CREW THAT'S BEHIND");
+    const l = gt.last;
+    if (l && !l.empty && l.dest) items.push(`ROUND ${l.round}: CREW OF ${l.fighters} ASCENDED TO ${l.dest}`);
+    if (gt.ascended > 0) items.push(`${gt.ascended} CREW MEMBERS HAVE ASCENDED`);
+    items.push('On-screen game. Crews, badges and gates are visual effects.');
     const text = items.join('     ✦     ') + '     ✦     ';
     ctx.font = ORB(700, 14);
     if (text !== this.tickerText) {
@@ -782,6 +856,8 @@ export class GateView {
     for (let x = -this.tickerX; x < W; x += this.tickerW) ctx.fillText(text, x, 113.5);
   }
 
+  // Clock panel y 132-250. Left: show title, NOW, the big wall clock (and the
+  // sync minute). Right: ROUND n, m:ss of the phase, the time message.
   drawClock(ctx, gt, gw, time, now) {
     const x = 24;
     const y = 132;
@@ -799,7 +875,8 @@ export class GateView {
     const tw = title ? ctx.measureText(title + '  ').width : 0;
     ctx.font = ORB(700, 14);
     ctx.fillStyle = '#9fb0e8';
-    ctx.fillText(gw.timeZone ? 'NOW · ' + gw.timeZone.split('/').pop().replace(/_/g, ' ').toUpperCase() : 'NOW', x + 20 + tw, y + 22);
+    const zone = gw.timeZone ? 'NOW · ' + gw.timeZone.split('/').pop().replace(/_/g, ' ').toUpperCase() : 'NOW';
+    ctx.fillText(zone, x + 20 + tw, y + 22, Math.max(40, 300 - tw));
     const hm = `${p.h12}:${p.mm}`;
     ctx.font = ORB(900, 58);
     ctx.lineWidth = 6;
@@ -818,44 +895,154 @@ export class GateView {
     ctx.fillText(':' + p.ss, x + 22 + hmW, y + 78);
     ctx.font = ORB(700, 14);
     ctx.fillText(p.ampm, x + 26 + hmW, y + 48);
-
-    // countdown / phase. Task 7 rewrites: minimal stub on the round fields
-    const phaseTxt = gt.phase === 'round' ? `ROUND ${clock(gt.t)}` : gt.phase === 'lock' ? 'GATE LOCKED' : 'ASCENDING';
-    ctx.font = ORB(700, 16);
-    ctx.fillStyle = gt.phase === 'round' ? '#5effc8' : '#ffd34a';
-    ctx.fillText(phaseTxt, x + 20, y + 106);
-
-    // leader (right)
-    const gi = gt.phase === 'round' ? gt.leader() : gt.last ? gt.last.gate : -1;
-    const gate = gt.gates[gi];
-    ctx.textAlign = 'right';
-    if (gate) {
-      ctx.font = ORB(700, 14);
-      ctx.fillStyle = '#9fb0e8';
-      ctx.fillText(gt.phase === 'round' ? 'LEADING' : 'ASCENDING', x + w - 20, y + 22);
-      ctx.font = ORB(900, 26);
-      ctx.fillStyle = gate.color;
-      ctx.fillText(`GATE ${String(gi + 1).padStart(2, '0')}`, x + w - 20, y + 48);
-      ctx.font = ORB(700, 17);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillText(gate.name, x + w - 20, y + 69);
-      ctx.font = ORB(700, 15);
-      ctx.fillStyle = gate.color;
-      ctx.fillText(gate.era, x + w - 20, y + 87);
-    }
-    // the time message
-    ctx.font = ORB(900, 16);
-    ctx.fillStyle = '#ffd34a';
-    ctx.fillText(`✦ ${gt.timeMsg} ✦`, x + w - 20, y + 106);
     if (sync) {
-      ctx.textAlign = 'center';
       ctx.font = ORB(900, 14);
       ctx.fillStyle = '#ff8be0';
-      ctx.fillText(`${gt.sync} SYNC · GIFTS CHARGE x${gw.syncMul}`, x + w / 2 + 40, y + 22);
+      ctx.fillText(`${gt.sync} SYNC · GIFTS CHARGE x${gw.syncMul}`, x + 20, y + 106, 300);
+    }
+
+    // right: round and the phase clock
+    const rx = x + w - 20;
+    const phase = gt.phase;
+    const last10 = phase === 'round' && gt.t <= 10;
+    ctx.textAlign = 'right';
+    ctx.font = ORB(700, 15);
+    ctx.fillStyle = phase === 'round' ? '#9fb0e8' : '#ffd34a';
+    const label = phase === 'round' ? `ROUND ${gt.round}` : `ROUND ${gt.round} · ${phase === 'lock' ? 'LOCKING' : 'ASCENDING'}`;
+    ctx.fillText(label, rx, y + 24);
+    const mss = clock(gt.t);
+    ctx.font = ORB(900, 44);
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = '#05030c';
+    ctx.strokeText(mss, rx, y + 76);
+    ctx.fillStyle = last10 ? (Math.ceil(gt.t) % 2 ? '#ff4a6a' : '#ffffff') : phase === 'round' ? '#5effc8' : '#ffd34a';
+    ctx.fillText(mss, rx, y + 76);
+    // the time message, y 238
+    ctx.font = ORB(900, 16);
+    ctx.fillStyle = '#ffd34a';
+    ctx.fillText(`✦ ${gt.timeMsg} ✦`, rx, y + 106, sync ? 300 : 340);
+  }
+
+  // Scoreboard y 256-370: one row per lit gate at y 286, 318, 350.
+  drawScoreboard(ctx, gt, gw, time) {
+    const x = 24;
+    const y = 256;
+    const w = 672;
+    const h = 114;
+    this.glass(ctx, x, y, w, h, 14);
+    const gates = gt.gates;
+    const phase = gt.phase;
+    const lead = phase === 'round' ? gt.leader() : gt.last ? gt.last.gate : -1;
+    const goal = Math.max(1, Number(gw.chargeGoal) || 1);
+    const top = Math.max(goal, lead >= 0 ? gt.chargeOf(lead) : 0);
+    const base = this.hudA;
+    for (let i = 0; i < gt.lit.length && i < 3; i++) {
+      const gi = gt.lit[i];
+      const g = gates[gi] || {};
+      const gc = g.color || '#ffffff';
+      const ry = 286 + i * 32;
+      const isLead = gi === lead && (phase !== 'round' || gt.chargeOf(gi) > 0);
+      const shut = phase !== 'round' && gi !== lead;
+      ctx.globalAlpha = base * (shut ? 0.45 : 1);
+      const f = this.flash['row' + gi] || 0;
+      if (isLead || f > 0) {
+        roundRectPath(ctx, x + 6, ry - 14, w - 12, 28, 8);
+        ctx.fillStyle = rgba(gc, 0.14 + (isLead ? 0.06 : 0) + 0.25 * f);
+        ctx.fill();
+      }
+      // gate tag, NAME · ERA, crew count
+      this.fit(ctx, [[`[${gi + 1}]`, ORB(900, 18), 18, gc]], x + 36, ry, 52, 'center');
+      this.fit(ctx, [[g.name || '', ORB(700, 16), 16, '#ffffff'], [' · ', ORB(700, 16), 16, '#9fb0e8'], [g.era || '', ORB(700, 16), 16, gc]], x + 68, ry, 290, 'left');
+      this.fit(ctx, [['CREW ', ORB(700, 14), 14, '#9fb0e8'], [String(gt.members(gi)), ORB(900, 16), 16, '#ffffff']], x + 452, ry, 86, 'right');
+      // charge bar
+      const bx = x + 462;
+      const bw = 142;
+      ctx.fillStyle = 'rgba(120,140,220,0.18)';
+      ctx.fillRect(bx, ry - 6, bw, 12);
+      const k = clamp(gt.chargeOf(gi) / top, 0, 1);
+      if (k > 0) {
+        ctx.fillStyle = gc;
+        ctx.fillRect(bx, ry - 6, bw * k, 12);
+        if (isLead && phase === 'round') {
+          ctx.fillStyle = rgba('#ffffff', 0.5 + 0.4 * Math.sin(time * 6));
+          ctx.fillRect(bx + bw * k - 3, ry - 6, 3, 12);
+        }
+      }
+      // leader marker
+      if (isLead) this.fit(ctx, [[phase === 'round' ? 'LEAD' : 'LOCK', ORB(900, 14), 14, gc]], x + w - 30, ry, 46, 'center');
+      else if (shut) this.fit(ctx, [['SHUT', ORB(900, 14), 14, '#9fb0e8']], x + w - 30, ry, 46, 'center');
+    }
+    ctx.globalAlpha = base;
+  }
+
+  // Last 10 s of a round: big numerals over the portal centre.
+  drawCountdown(ctx, gt) {
+    const n = Math.ceil(gt.t);
+    const frac = clamp(n - gt.t, 0, 1); // 0 when the number appears
+    const pop = 1 + 0.45 * (1 - easeOutCubic(Math.min(1, frac * 4)));
+    const col = n <= 3 ? '#ff4a6a' : '#ffffff';
+    ctx.globalAlpha = 1 - 0.4 * frac;
+    TEXT.draw(ctx, String(n), GX, GY, ORB(900, 120), 120, col, 10, '#05030c', 'center', pop);
+    ctx.globalAlpha = 1;
+  }
+
+  // Cutscene card (x 60-620). Title at beat 7-12 s (y 300-560), top helpers at
+  // 10-12 s (y 620-720). Empty crew: the title with "NO CREW ABOARD", no helpers.
+  drawCutCard(ctx, gt, cut) {
+    const cs = this.cs;
+    if (!cs) return;
+    const r = cs.result;
+    const g = gt.gates[r.gate] || {};
+    const gc = g.color || '#ffd34a';
+    const s = cut.s;
+    let ta;
+    let ha = 0;
+    if (cut.empty) {
+      const t0 = Math.min(1, cut.dur * 0.2);
+      ta = ramp(cut.e, t0, t0 + 0.4) * (1 - ramp(cut.e, cut.dur - 0.25, cut.dur));
+    } else {
+      const out = 1 - ramp(s, 11.6, 12);
+      ta = ramp(s, 7, 7.4) * out;
+      ha = ramp(s, 10, 10.4) * out;
+    }
+    const cx = 340;
+    if (ta > 0) {
+      ctx.save();
+      ctx.globalAlpha = ta;
+      const sc = 0.92 + 0.08 * easeOutBack(ta);
+      ctx.translate(cx, 430);
+      ctx.scale(sc, sc);
+      ctx.translate(-cx, -430);
+      this.glass(ctx, 60, 300, 560, 260, 18, rgba(gc, 0.8), 'rgba(6,6,22,0.82)');
+      ctx.fillStyle = rgba(gc, 0.6);
+      ctx.fillRect(110, 352, 460, 2);
+      ctx.fillRect(110, 484, 460, 2);
+      this.fit(ctx, [[`ROUND ${r.round}`, ORB(700, 15), 15, '#9fb0e8']], cx, 330, 500, 'center');
+      this.fit(ctx, [[`GATE ${r.gate + 1} · ${r.dest || g.name || ''}`, ORB(900, 30), 30, '#ffffff']], cx, 390, 520, 'center', 4);
+      this.fit(ctx, [[r.era || g.era || '', ORB(900, 44), 44, gc]], cx, 446, 520, 'center', 5);
+      const line = cut.empty ? 'THE GATE OPENS, NO CREW ABOARD' : `CREW OF ${r.fighters} ASCENDS`;
+      this.fit(ctx, [[line, ORB(900, 24), 24, '#ffd34a']], cx, 522, 520, 'center', 4);
+      ctx.restore();
+    }
+    const helpers = Array.isArray(r.helpers) ? r.helpers.slice(0, 3) : [];
+    if (ha > 0 && helpers.length) {
+      ctx.save();
+      ctx.globalAlpha = ha;
+      const dy = 16 * (1 - easeOutCubic(ha));
+      ctx.translate(0, dy);
+      this.glass(ctx, 60, 620, 560, 100, 16, rgba(gc, 0.7), 'rgba(6,6,22,0.82)');
+      this.fit(ctx, [['TOP HELPERS', ORB(900, 16), 16, '#ffd34a']], cx, 642, 500, 'center');
+      const n = helpers.length;
+      const cw = 560 / n;
+      for (let i = 0; i < n; i++) {
+        const name = String(helpers[i].name || '').toUpperCase();
+        this.fit(ctx, [[`${i + 1} `, ORB(900, 18), 18, gc], [name, ORB(900, 20), 20, '#ffffff']], 60 + cw * (i + 0.5), 688, cw - 20, 'center', 3);
+      }
+      ctx.restore();
     }
   }
 
-  drawBanners(ctx, dt) {
+  drawBanners(ctx, dt, by) {
     const b = this.banners[0];
     if (!b) return;
     b.t += dt;
@@ -867,101 +1054,77 @@ export class GateView {
     const s = 0.85 + 0.15 * easeOutBack(Math.min(1, b.t * 3));
     ctx.save();
     ctx.globalAlpha = a;
-    ctx.translate(GX, GY - 6);
+    ctx.translate(GX, by);
     ctx.scale(s, s);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.font = ORB(900, 24);
     ctx.lineWidth = 6;
     ctx.strokeStyle = '#05030c';
-    ctx.strokeText(b.text, 0, 0);
+    ctx.strokeText(b.text, 0, 0, 560);
     ctx.fillStyle = b.color;
-    ctx.fillText(b.text, 0, 0);
+    ctx.fillText(b.text, 0, 0, 560);
     if (b.sub) {
       ctx.font = ORB(700, 15);
       ctx.lineWidth = 5;
-      ctx.strokeText(b.sub, 0, 30);
+      ctx.strokeText(b.sub, 0, 30, 560);
       ctx.fillStyle = '#ffffff';
-      ctx.fillText(b.sub, 0, 30);
+      ctx.fillText(b.sub, 0, 30, 560);
     }
     ctx.restore();
   }
 
-  drawLegend(ctx, gt, gw, time) {
+  // HOW TO PLAY legend: the only readable box below y 860 (x 476-632, y 872-1167).
+  // A row flashes when someone does what it says (main.js calls pulse(key)).
+  drawLegend(ctx, gt, gw) {
     const { x, y, w } = LEG;
-    const th = gw.classes;
+    const th = gw.classes || [];
+    const lit = gt.lit.map((gi) => gi + 1).join(' · ');
     const rows = [
-      ['pick', 'TYPE 1 TO 13', 'pick your gate'],
-      ['gift', 'ANY GIFT', '= on-screen pass'],
-      ['upgrade', 'GIFT MORE', '= class upgrade'],
+      ['pick', `TYPE ${lit}`, ['= JOIN A CREW']],
+      ['tap', 'TAP', ['= JOIN THE CREW', "THAT'S BEHIND"]],
+      ['share', 'SHARE', ['= BIG CHARGE']],
+      ['gift', 'GIFT', ['= SEEKERS + BADGE']],
     ];
-    const ladder = [
-      ['PILGRIM', th[0]],
-      ['VOYAGER', th[1]],
-      ['FIRST', th[2]],
-      ['ARCHANGEL', th[3]],
-      ['ARK', th[4]],
-    ];
-    const h = 30 + rows.length * 38 + ladder.length * 21 + 46;
+    const LH = 16;
+    const LAD = 19;
+    let h = 30 + 6;
+    for (const r of rows) h += (1 + r[2].length) * LH + 4;
+    h += Math.min(th.length, CLASS_NAMES.length) * LAD;
     this.glass(ctx, x, y, w, h, 12, 'rgba(255,211,74,0.45)', 'rgba(8,8,26,0.8)');
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.font = ORB(900, 14);
-    ctx.fillStyle = '#ffd34a';
-    ctx.fillText('HOW TO BOARD', x + w / 2, y + 17);
-    let yy = y + 34;
-    const row = (key, big, small) => {
+    const inner = w - 24;
+    this.fit(ctx, [['HOW TO PLAY', ORB(900, 14), 14, '#ffd34a']], x + w / 2, y + 16, inner, 'center');
+    let yy = y + 30;
+    for (const [key, big, small] of rows) {
+      const rh = (1 + small.length) * LH;
       const f = this.flash[key] || 0;
       if (f > 0) {
-        roundRectPath(ctx, x + 5, yy - 2, w - 10, 36, 7);
-        ctx.fillStyle = rgba('#ffd34a', 0.28 * f);
+        roundRectPath(ctx, x + 5, yy - 1, w - 10, rh + 2, 7);
+        ctx.fillStyle = rgba('#ffd34a', 0.3 * f);
         ctx.fill();
       }
-      ctx.textAlign = 'left';
-      ctx.font = SANS(900, 15);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillText(big, x + 12, yy + 9);
-      ctx.font = SANS(700, 14);
-      ctx.fillStyle = '#b9c4f0';
-      ctx.fillText(small, x + 12, yy + 26);
-      yy += 38;
-    };
-    for (const r of rows) row(...r);
-    for (let i = 0; i < ladder.length; i++) {
-      const [nm, coins] = ladder[i];
+      this.fit(ctx, [[big, SANS(900, 15), 15, '#ffffff']], x + 12, yy + LH / 2, inner);
+      for (let i = 0; i < small.length; i++) this.fit(ctx, [[small[i], SANS(700, 14), 14, '#b9c4f0']], x + 12, yy + LH * (i + 1.5), inner);
+      yy += rh + 4;
+    }
+    // badge ladder: name and the session coins where it starts (badge only)
+    for (let i = 0; i < th.length && i < CLASS_NAMES.length; i++) {
+      const coins = Number(th[i]) || 0;
       const f = this.flash['cls' + i] || 0;
       if (f > 0) {
-        roundRectPath(ctx, x + 5, yy - 1, w - 10, 20, 6);
+        roundRectPath(ctx, x + 5, yy, w - 10, LAD, 6);
         ctx.fillStyle = rgba(CLASS_COLORS[i], 0.3 * f);
         ctx.fill();
       }
       ctx.fillStyle = CLASS_COLORS[i];
       ctx.beginPath();
-      ctx.arc(x + 17, yy + 9, 5, 0, TAU);
+      ctx.arc(x + 17, yy + LAD / 2, 5, 0, TAU);
       ctx.fill();
       const ct = (coins >= 1000 ? Math.round(coins / 100) / 10 + 'K' : String(coins)) + '+';
-      ctx.font = SANS(700, 14);
-      const cw = ctx.measureText(ct).width;
-      ctx.textAlign = 'left';
-      ctx.font = SANS(800, 14);
-      // squeeze a long class name rather than shrink the coin number below 14 px
-      const room = w - 12 - cw - 6 - 26;
-      const nw = ctx.measureText(nm).width;
-      if (nw > room) {
-        ctx.save();
-        ctx.translate(x + 26, yy + 9);
-        ctx.scale(room / nw, 1);
-        ctx.fillText(nm, 0, 0);
-        ctx.restore();
-      } else ctx.fillText(nm, x + 26, yy + 9);
-      ctx.textAlign = 'right';
-      ctx.font = SANS(700, 14);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillText(ct, x + w - 12, yy + 9);
-      yy += 21;
+      const cw = this.fit(ctx, [[ct, SANS(700, 14), 14, '#ffffff']], x + w - 12, yy + LAD / 2, 60, 'right');
+      this.fit(ctx, [[CLASS_NAMES[i].split(' ')[0], SANS(800, 14), 14, CLASS_COLORS[i]]], x + 26, yy + LAD / 2, w - 12 - cw - 6 - 26);
+      yy += LAD;
     }
-    yy += 4;
-    row('power', 'LIKE · SHARE', '= portal power');
   }
 
   drawSafe(ctx) {

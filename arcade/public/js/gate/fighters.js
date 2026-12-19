@@ -33,15 +33,18 @@ function entry(f, time) {
 
 function sprite(f, st, color, S) {
   const img = f.warden ? null : avatarImage(f.avatar);
-  // f.key is part of the key: a slot that changes occupant gets a new sprite
-  const key = `${S}|${img ? 1 : 0}|${f.cls}|${f.gi}|${f.key}`;
+  // a warden's face is seeded by gate and slot, not by f.key (which changes on
+  // every refill), so it stays stable and does not churn the shared pixel cache
+  const seed = f.warden || !f.id ? 'w' + f.gi + ':' + f.slot : f.id;
+  // the seed is part of the key: a slot that changes occupant gets a new sprite
+  const key = `${S}|${img ? 1 : 0}|${f.cls}|${f.gi}|${seed}`;
   if (st.key !== key) {
     st.key = key;
     st.cv = unitSprite({
       r: FIGHTER_R,
       S,
       img,
-      pix: pixelAvatar(f.id || 'w' + f.key, color, CLASS_COLORS[f.cls] || '#9fd8ff', f.warden),
+      pix: pixelAvatar(seed, color, CLASS_COLORS[f.cls] || '#9fd8ff', f.warden),
       ring: color,
       elite: f.cls >= 3,
       npc: f.warden,
