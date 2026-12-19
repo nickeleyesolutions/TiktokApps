@@ -243,10 +243,20 @@ arena exactly as it was before the Gate Terminal. To go back to it:
 bash ~/TiktokApps/arcade/deploy/update.sh arena-v1-stable
 ```
 
-To return to the latest version (arena plus Gate Terminal):
+To return to the latest version (arena plus Gate Terminal), switch the branch
+with git first. The update.sh on the old branch is older and ignores a branch
+name, so `update.sh claude/...` alone would not move you back:
 
 ```bash
-bash ~/TiktokApps/arcade/deploy/update.sh claude/confident-pascal-8nd2c3
+git -C ~/TiktokApps fetch origin claude/confident-pascal-8nd2c3
+```
+
+```bash
+git -C ~/TiktokApps checkout claude/confident-pascal-8nd2c3
+```
+
+```bash
+bash ~/TiktokApps/arcade/deploy/update.sh
 ```
 
 Settings, uploads, hall of fame and recordings stay in place either way.
@@ -260,12 +270,15 @@ Link source and change the address ending from `/?obs&lite` to
 - Viewers type 1 to 13 (or a destination word like ORION or MARS) to pick a gate.
 - Any gift puts them in the boarding line with an on-screen pass; bigger or
   repeated gifts move the pass up a class. ARCHANGEL and up board first; an
-  ARK COMMANDER makes their gate depart next.
+  ARK COMMANDER charters their gate: it departs next with every seat open (a
+  second ARK COMMANDER waits for the first charter to leave). The director's
+  "Ark charter" toggle turns this off.
 - Taps, shares, follows and gifts charge the portal; strength sets how many
   seats each departure has.
 - Guardian hologram: upload the picture under "Soundtrack & backdrops", then
   pick it in the director's Gate Terminal card.
-- Owner chat commands: `!depart`, `!dial 7`, `!time YOUR MESSAGE`, `!strength 80`.
+- Owner chat commands: `!depart`, `!dial 7` (priority dial, shown as PRIORITY, not as a charter), `!time YOUR MESSAGE`, `!strength 80`.
+- `/gate?preview` (the director's Preview button) watches the show without reporting numbers back, so it never fights the LIVE Studio page.
 - Director buttons in the Gate Terminal card test everything without going live.
 
 ## Troubleshooting

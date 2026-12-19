@@ -437,7 +437,7 @@ console.log('gate terminal');
     assert.equal(gt.line.length, 6 - w.gate.capacity[0], 'the rest keep their place');
   });
   test('gate: ark commander charters the gate at full strength, unlimited seats', () => {
-    const { gt, w, log } = mk();
+    const { gt, w, log } = mk({ capacity: [3, 3, 3, 3, 3] });
     for (let i = 0; i < 20; i++) {
       gt.handle(chat('q' + i, '11'));
       gt.handle(gift('q' + i, 1));
@@ -449,8 +449,61 @@ console.log('gate terminal');
     assert.ok(gt.t <= w.gate.charterSeconds);
     assert.ok(log.some((l) => l[0] === 'charter'));
     run(gt, w.gate.charterSeconds + w.gate.dialSeconds + 0.3);
-    assert.equal(gt.departing.passengers.length, 21, 'charter takes everyone at that gate');
+    assert.equal(gt.departing.passengers.length, 21, 'charter takes everyone at that gate, past the 3-seat cap');
     assert.equal(gt.departing.passengers[0].id, 'whale');
+    assert.equal(gt.status().charter, 11);
+  });
+  test('gate: a second ark commander queues, then charters after the first leaves', () => {
+    const { gt, w, log } = mk();
+    gt.handle(chat('w1', '3'));
+    gt.handle(gift('w1', 29999));
+    gt.handle(chat('w2', '8'));
+    gt.handle(gift('w2', 29999));
+    assert.equal(gt.charter, 2);
+    assert.ok(log.some((l) => l[0] === 'charter' && l[1].id === 'w2' && l[2] === true), 'queued charter announced as queued');
+    run(gt, w.gate.charterSeconds + w.gate.dialSeconds + w.gate.openSeconds + 0.3);
+    assert.equal(gt.phase, 'close');
+    assert.equal(gt.charter, 7, 'queued charter takes over');
+    run(gt, w.gate.closeSeconds + 0.2);
+    assert.ok(gt.t <= w.gate.charterSeconds + 0.01, 'and departs soon');
+  });
+  test('gate: a charter bought while its gate is open (and full) survives the close', () => {
+    const { gt, w } = mk({ firstDepart: 1, capacity: [1, 1, 1, 1, 1] });
+    gt.handle(chat('a', '3'));
+    gt.handle(gift('a', 1));
+    run(gt, 1 + w.gate.dialSeconds + 0.2);
+    assert.equal(gt.phase, 'open');
+    gt.handle(chat('whale', '3'));
+    gt.handle(gift('whale', 29999));
+    assert.ok(!gt.departing.passengers.some((p) => p.id === 'whale'), 'no seat left');
+    assert.equal(gt.charter, 2);
+    run(gt, w.gate.openSeconds + w.gate.closeSeconds + 0.3);
+    assert.equal(gt.phase, 'boarding');
+    assert.equal(gt.charter, 2, 'charter kept');
+    assert.ok(gt.t <= w.gate.charterSeconds + 0.01);
+    run(gt, w.gate.charterSeconds + w.gate.dialSeconds + 0.2);
+    assert.equal(gt.departing.gate, 2);
+    assert.ok(gt.departing.passengers.some((p) => p.id === 'whale'));
+  });
+  test('gate: host !dial is a priority dial, not reported as an ark charter', () => {
+    const { gt } = mk();
+    gt.command({ type: 'gate:dial', n: 5 });
+    assert.equal(gt.nextGate(), 4);
+    assert.equal(gt.status().charter, null);
+    assert.equal(gt.status().priority, 5);
+  });
+  test('gate: loose keyword chat keeps a held seat; exact picks move it and the charter follows', () => {
+    const { gt } = mk();
+    gt.handle(chat('w', '11'));
+    gt.handle(gift('w', 29999));
+    gt.handle(chat('w', 'omg this is heaven'));
+    assert.equal(gt.line[0].gate, 10, 'sentence with a gate word does not move the seat');
+    assert.equal(gt.charter, 10);
+    gt.handle(chat('w', 'moon'));
+    assert.equal(gt.line[0].gate, gt.parseChoice('moon'));
+    assert.equal(gt.charter, gt.line[0].gate, 'charter follows its holder');
+    gt.handle(chat('w', '2'));
+    assert.equal(gt.charter, 1);
   });
   test('gate: strength is sublinear, capped, drains, and likes add a little', () => {
     const { gt, w } = mk();
@@ -491,9 +544,10 @@ console.log('gate terminal');
     assert.ok(gt.departing.passengers.some((p) => p.id === 'late'), 'late pass boards');
     assert.ok(log.some((l) => l[0] === 'board'));
     gt.handle(gift('late2', 1));
-    gt.handle(gift('late3', 1)); // over capacity: waits in line for that gate
+    gt.handle(gift('late3', 1)); // seats full: goes to the next gate, not the back of the rotation
     assert.equal(gt.departing.passengers.length, w.gate.capacity[0]);
     assert.equal(gt.line.length, 1);
+    assert.notEqual(gt.line[0].gate, 5, 'a full open gate is not the default');
     run(gt, w.gate.openSeconds + 0.2);
     assert.equal(gt.phase, 'close');
     gt.handle(gift('closing', 1));
@@ -516,6 +570,20 @@ console.log('gate terminal');
     assert.equal(gt.line.length, 5);
     assert.ok(gt.line.some((p) => p.id === 'vip'));
   });
+  test('gate: a pass that cannot fit gets no ticket, and its coins count on the next gift', () => {
+    const { gt, log } = mk({ maxLine: 2 });
+    gt.handle(gift('a', 100));
+    gt.handle(gift('b', 100));
+    log.length = 0;
+    gt.handle(gift('late', 5));
+    assert.ok(!gt.line.some((p) => p.id === 'late'));
+    assert.ok(!log.some((l) => l[0] === 'ticket'), 'no false pass');
+    assert.ok(log.some((l) => l[0] === 'full'));
+    gt.handle(gift('late', 1000));
+    const p = gt.line.find((x) => x.id === 'late');
+    assert.ok(p, 'a higher class fits');
+    assert.equal(p.coins, 1005, 'banked coins counted');
+  });
   test('gate: serialize/restore keeps the line and choices; NaN-free status', () => {
     const { gt } = mk();
     gt.handle(chat('r', '3'));
@@ -528,6 +596,19 @@ console.log('gate terminal');
     const st = g2.status();
     assert.equal(st.mode, 'gate');
     for (const k of ['t', 'strength', 'line', 'capacity', 'gate']) assert.ok(Number.isFinite(st[k]), k);
+  });
+  test('gate: a reload while the gate is open loses nobody', () => {
+    const { gt, w } = mk({ firstDepart: 1 });
+    gt.handle(chat('x', '3'));
+    gt.handle(gift('x', 1000));
+    run(gt, 1 + w.gate.dialSeconds + 0.2);
+    assert.equal(gt.phase, 'open');
+    assert.equal(gt.line.length, 0);
+    const { gt: g2 } = mk();
+    g2.restore(JSON.parse(JSON.stringify(gt.serialize())));
+    assert.equal(g2.traveled, 1);
+    assert.equal(g2.arrivals[0].name, 'x');
+    assert.equal(g2.pointer, 3, 'rotation moved past the gate that left');
   });
   test('gate: 10 simulated minutes with a busy room stay consistent', () => {
     const { gt, w } = mk();

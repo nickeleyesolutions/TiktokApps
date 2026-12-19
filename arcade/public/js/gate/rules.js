@@ -76,6 +76,9 @@ export class GateTerminal {
     this.traveled = 0;
     this.seq = 0;
     this.charter = null;
+    this.charterBy = null; // viewer id for an Ark charter, null for a host priority dial
+    this.charterQueue = [];
+    this.banked = new Map(); // coins of passes dropped from a full line, by viewer id
     this.sync = '';
     this.syncT = 0;
     this.time = 0;
@@ -132,24 +135,33 @@ export class GateTerminal {
 
   // Which gate does this chat line pick? 1-based number, "gate 7", or a destination word.
   parseChoice(text) {
+    return this.parseChoiceEx(text).i;
+  }
+
+  // exact = a number, "gate N", or a message that is only a destination word
+  // ("moon", "gate moon"). Only exact picks move a pass someone already holds, so
+  // "omg this is heaven" does not move a seat.
+  parseChoiceEx(text) {
     const s = String(text || '').toLowerCase().trim();
     const n = s.match(/^(?:gate\s*|#)?(\d{1,2})$/);
     const N = this.gates.length;
     if (n) {
       const i = Number(n[1]) - 1;
-      return i >= 0 && i < N ? i : -1;
+      return { i: i >= 0 && i < N ? i : -1, exact: true };
     }
-    const words = s.split(/[^a-z0-9']+/).filter(Boolean).slice(0, 4);
-    if (!words.length) return -1;
+    const all = s.split(/[^a-z0-9']+/).filter(Boolean);
+    const words = all.slice(0, 4);
+    if (!words.length) return { i: -1, exact: false };
+    const exact = all.length === 1 || (all.length === 2 && all[0] === 'gate');
     for (let i = 0; i < N; i++) {
       const keys = this.gates[i].keys || [];
-      if (words.some((wd) => keys.includes(wd))) return i;
+      if (words.some((wd) => keys.includes(wd))) return { i, exact };
     }
-    return -1;
+    return { i: -1, exact: false };
   }
 
   onChat(e) {
-    const i = this.parseChoice(e.text);
+    const { i, exact } = this.parseChoiceEx(e.text);
     if (i < 0 || !e.user) return;
     const id = e.user.id;
     const prev = this.choices.get(id);
@@ -158,7 +170,12 @@ export class GateTerminal {
     if (this.choices.size > 2000) this.choices.delete(this.choices.keys().next().value);
     // a ticket holder who changes gate moves their seat (unless already walking in)
     const p = this.line.find((x) => x.id === id);
-    if (p && p.gate !== i) p.gate = i;
+    if (p && p.gate !== i) {
+      if (!exact) return; // loose keyword mention: remember the pick, keep the seat
+      // a charter belongs to its holder and follows them to the new gate
+      if (this.charter === p.gate && this.charterBy === id && !(this.departing && this.departing.gate === p.gate && this.phase !== 'boarding')) this.charter = i;
+      p.gate = i;
+    }
     if (prev !== i) this.emit('choose', { name: this.safeName(e.user.name || e.user.uid), gate: i, ticket: !!p });
   }
 
@@ -181,28 +198,63 @@ export class GateTerminal {
       p.cls = classFor(p.coins, g);
     } else {
       const chosen = this.choices.get(id);
+      const banked = this.banked.get(id) || 0;
+      this.banked.delete(id);
       p = {
         id,
         name: this.safeName(e.user.name || e.user.uid),
         avatar: e.user.avatar || '',
         gate: chosen != null && chosen < this.gates.length ? chosen : this.defaultGate(),
-        coins,
-        cls: classFor(coins, g),
+        coins: coins + banked,
+        cls: classFor(coins + banked, g),
         seq: ++this.seq,
         picked: chosen != null,
       };
       this.line.push(p);
-      if (this.line.length > g.maxLine) this.dropLowest();
+      if (this.line.length > g.maxLine && this.dropLowest() === p) {
+        // line full of higher passes: the gift still charged the portal, and its
+        // coins wait in the bank so the next gift from this viewer counts them
+        this.emit('full', p);
+        return;
+      }
     }
     const upgraded = before >= 0 && p.cls > before;
     if (before < 0) this.lateBoard(p);
-    if (p.cls >= 4 && g.charter && this.charter == null) {
-      this.charter = p.gate;
-      this.strength = 100;
-      if (this.phase === 'boarding') this.t = Math.min(this.t, g.charterSeconds);
-      this.emit('charter', p);
-    }
+    if (p.cls >= 4 && (before < 4) && g.charter) this.addCharter(p);
     if (before < 0 || upgraded) this.emit('ticket', p, upgraded, e.gift.name || '');
+  }
+
+  // An ARK COMMANDER pass charters its gate: it departs next with every seat open.
+  // A second one while a charter is pending waits its turn (queued, never dropped).
+  addCharter(p) {
+    const g = this.g;
+    this.strength = 100;
+    const boardingNow = this.departing && this.phase !== 'boarding' && this.departing.gate === p.gate && this.departing.passengers.includes(p);
+    if (boardingNow) {
+      this.emit('charter', p, false);
+      return; // already stepping through this gate
+    }
+    if (this.charter == null || this.charterBy == null) {
+      this.charter = p.gate;
+      this.charterBy = p.id;
+      if (this.phase === 'boarding') this.t = Math.min(this.t, g.charterSeconds);
+      this.emit('charter', p, false);
+    } else if (this.charterBy !== p.id && !this.charterQueue.includes(p.id)) {
+      this.charterQueue.push(p.id);
+      this.emit('charter', p, true);
+    }
+  }
+
+  nextCharter() {
+    while (this.charterQueue.length) {
+      const id = this.charterQueue.shift();
+      const p = this.line.find((x) => x.id === id);
+      if (p) {
+        this.charter = p.gate;
+        this.charterBy = id;
+        return;
+      }
+    }
   }
 
   // Keep the line bounded without ever dropping a higher class for a lower one.
@@ -212,7 +264,12 @@ export class GateTerminal {
       const p = this.line[i];
       if (k < 0 || p.cls < this.line[k].cls || (p.cls === this.line[k].cls && p.seq > this.line[k].seq)) k = i;
     }
-    if (k >= 0) this.line.splice(k, 1);
+    if (k < 0) return null;
+    const [out] = this.line.splice(k, 1);
+    this.banked.delete(out.id);
+    this.banked.set(out.id, out.coins);
+    if (this.banked.size > 2000) this.banked.delete(this.banked.keys().next().value);
+    return out;
   }
 
   charge(points, src) {
@@ -238,10 +295,13 @@ export class GateTerminal {
   }
 
   // Gate for a pass from someone who has not picked one: the gate that is
-  // dialing or open right now (they can still catch it), else the next departure.
+  // dialing, or open with seats left (they can still catch it), else the gate
+  // after the one leaving now.
   defaultGate() {
-    if (this.departing && (this.phase === 'dial' || this.phase === 'open')) return this.departing.gate;
-    if (this.departing && this.phase === 'close') {
+    const d = this.departing;
+    const seatsLeft = d && this.phase === 'open' && this.t >= 2 && d.passengers.length < (this.charter === d.gate ? Infinity : this.capacity());
+    if (d && (this.phase === 'dial' || seatsLeft)) return d.gate;
+    if (d && this.phase !== 'boarding') {
       const N = this.gates.length;
       for (let k = 1; k <= N; k++) {
         const i = (this.departing.gate + k) % N;
@@ -328,7 +388,7 @@ export class GateTerminal {
           this.pointer = (this.departing.gate + 1) % this.gates.length;
           this.departing = null;
           this.phase = 'boarding';
-          this.t = g.departEvery;
+          this.t = this.charter != null ? Math.min(g.departEvery, g.charterSeconds) : g.departEvery;
         }
         break;
       default:
@@ -351,6 +411,7 @@ export class GateTerminal {
     const mine = this.line.filter((p) => p.gate === d.gate).sort((a, b) => b.cls - a.cls || a.seq - b.seq);
     d.passengers = mine.slice(0, cap);
     d.left = mine.length - d.passengers.length;
+    d.chartered = this.charter === d.gate;
     const boarding = new Set(d.passengers);
     this.line = this.line.filter((p) => !boarding.has(p));
     this.phase = 'open';
@@ -366,7 +427,11 @@ export class GateTerminal {
       this.traveled++;
     }
     this.arrivals = this.arrivals.slice(0, 30);
-    if (this.charter === d.gate) this.charter = null;
+    if (d.chartered && this.charter === d.gate) {
+      this.charter = null;
+      this.charterBy = null;
+      this.nextCharter();
+    }
     this.phase = 'close';
     this.t = this.g.closeSeconds;
     this.emit('close', d);
@@ -382,7 +447,10 @@ export class GateTerminal {
       case 'gate:dial': {
         const i = Number(c.n) - 1;
         if (i >= 0 && i < this.gates.length && this.phase === 'boarding') {
+          // host priority dial: departs next, not announced as an Ark charter
+          if (this.charterBy != null && this.charter != null) this.charterQueue.unshift(this.charterBy);
           this.charter = i;
+          this.charterBy = null;
           this.t = Math.min(this.t, 3);
         }
         break;
@@ -396,23 +464,45 @@ export class GateTerminal {
         break;
       case 'gate:clear':
         this.line = [];
+        this.charter = null;
+        this.charterBy = null;
+        this.charterQueue = [];
         break;
       default:
         break;
     }
   }
 
+  // A reload mid-departure must not lose anyone: passengers already walking in
+  // (open) count as arrived, and the rotation moves past the gate that left.
   serialize() {
+    let { pointer, arrivals, traveled, charter, charterBy } = this;
+    const d = this.departing;
+    if (d && (this.phase === 'open' || this.phase === 'close')) {
+      if (this.phase === 'open') {
+        const gate = this.gates[d.gate];
+        arrivals = d.passengers.map((p) => ({ name: p.name, gate: d.gate, dest: gate.name, era: gate.era, cls: p.cls })).reverse().concat(arrivals).slice(0, 30);
+        traveled += d.passengers.length;
+        if (d.chartered && charter === d.gate) {
+          charter = null;
+          charterBy = null;
+        }
+      }
+      pointer = (d.gate + 1) % this.gates.length;
+    }
     return {
-      pointer: this.pointer,
+      pointer,
       line: this.line,
       choices: [...this.choices.entries()].slice(-500),
+      banked: [...this.banked.entries()].slice(-500),
       strength: this.strength,
       timeMsg: this.timeMsg,
-      arrivals: this.arrivals,
-      traveled: this.traveled,
+      arrivals,
+      traveled,
       seq: this.seq,
-      charter: this.charter,
+      charter,
+      charterBy,
+      charterQueue: this.charterQueue,
     };
   }
 
@@ -429,6 +519,10 @@ export class GateTerminal {
     this.traveled = Number(s.traveled) || 0;
     this.seq = Number(s.seq) || this.line.length;
     this.charter = s.charter != null && s.charter < N ? s.charter : null;
+    this.charterBy = this.charter != null && s.charterBy != null ? s.charterBy : null;
+    this.charterQueue = Array.isArray(s.charterQueue) ? s.charterQueue.slice(0, 50) : [];
+    this.banked = new Map(Array.isArray(s.banked) ? s.banked : []);
+    if (this.charter == null) this.nextCharter();
     this.phase = 'boarding';
     this.t = Math.min(this.g.departEvery, 12);
   }
@@ -450,7 +544,8 @@ export class GateTerminal {
       traveled: this.traveled,
       sync: this.sync,
       timeMsg: this.timeMsg,
-      charter: this.charter != null ? this.charter + 1 : null,
+      charter: this.charter != null && this.charterBy != null ? this.charter + 1 : null,
+      priority: this.charter != null && this.charterBy == null ? this.charter + 1 : null,
       front: this.ordered().slice(0, 5).map((p) => `${p.name} (${CLASS_NAMES[p.cls]}, gate ${p.gate + 1})`),
     };
   }

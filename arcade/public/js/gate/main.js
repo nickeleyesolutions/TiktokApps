@@ -1,7 +1,7 @@
 // Gate Terminal stage (/gate). A second show format on the same server:
 // the arena stays at /, this page is what LIVE Studio or OBS captures at
 // /gate?obs&lite. Same events, same director, same weights file.
-// URL params: ?demo (local mock crowd)  ?obs  ?lite (same as without: no WebGL here)  ?nobloom  ?safe (show TikTok UI zones)  ?res=720|1080
+// URL params: ?demo (local mock crowd)  ?preview (no status reports)  ?obs  ?lite (same as without: no WebGL here)  ?nobloom  ?safe (show TikTok UI zones)  ?res=720|1080
 import { W, H, clamp, speakable } from '../util.js';
 import { DEFAULT_WEIGHTS } from '../shared/defaults.js';
 import { deepMerge, clone } from '../shared/objpath.js';
@@ -20,6 +20,9 @@ const serverMode = typeof window.io === 'function' && !params.has('demo');
 const noBloom = params.has('nobloom');
 const urlRes = params.get('res');
 const safe = params.has('safe');
+// a director preview tab: shows the show but never reports status, so it cannot
+// overwrite the numbers of the real stage in LIVE Studio
+const preview = params.has('preview');
 setServerMode(serverMode);
 
 let weights = clone(DEFAULT_WEIGHTS);
@@ -46,7 +49,7 @@ const gt = new GateTerminal({
       view.ticket(p, upgraded);
       view.pulse(upgraded ? 'upgrade' : 'gift');
       view.pulse('cls' + p.cls);
-      if (sfx.ready) {
+      if (sfx.ready && sfx.gate('ticket', 120)) {
         sfx.tone(880, 880, 0.12, 'triangle', 0.07);
         sfx.tone(1320, 1320, 0.18, 'triangle', 0.06, 0.09);
         if (p.cls >= 3) sfx.tone(1760, 1760, 0.3, 'sine', 0.05, 0.2);
@@ -55,22 +58,32 @@ const gt = new GateTerminal({
       if (upgraded) say(`${speakable(p.name)}, upgraded to ${CLASS_NAMES[p.cls].toLowerCase()}.`, p.cls >= 3 ? 2 : 1);
       else say(`${speakable(p.name)}, ${CLASS_NAMES[p.cls].toLowerCase()} pass to ${dest.toLowerCase()}.`, p.cls >= 3 ? 2 : 1);
     },
-    charter: (p) => {
+    charter: (p, queued) => {
+      if (queued) {
+        view.banner('ARK CHARTER QUEUED', `${p.name.toUpperCase()} · GATE ${p.gate + 1} AFTER THE CURRENT CHARTER`, '#ffffff', 3.5);
+        say(`Ark commander ${speakable(p.name)}. Gate ${p.gate + 1} charters after the current one.`, 3);
+        return;
+      }
       view.banner('ARK CHARTERED', `${p.name.toUpperCase()} · GATE ${p.gate + 1}`, '#ffffff', 3.5);
       say(`Ark commander ${speakable(p.name)} charters gate ${p.gate + 1}. Full strength.`, 3);
+    },
+    full: () => {
+      view.pulse('power');
     },
     charge: (pts, src) => {
       if (src === 'like' || src === 'share' || src === 'follow') view.pulse('power');
     },
     tier: (t, up) => {
       if (!up || t < 1) return;
-      view.banner(`PORTAL ${TIER_NAMES[t]}`, `${weights.gate.capacity[t] >= 40 ? 'ALL ABOARD' : weights.gate.capacity[t] + ' SEATS PER DEPARTURE'}`, TIER_COLORS[t]);
+      view.banner(`PORTAL ${TIER_NAMES[t]}`, `${weights.gate.capacity[t] >= weights.gate.maxLine ? 'ALL ABOARD' : weights.gate.capacity[t] + ' SEATS PER DEPARTURE'}`, TIER_COLORS[t]);
       say(`Portal strength, ${TIER_NAMES[t].toLowerCase()}.`, 2);
       if (sfx.ready) for (let k = 0; k < 3; k++) sfx.tone(440 * (1 + k * 0.5), 440 * (1 + k * 0.5), 0.25, 'sine', 0.05, k * 0.1);
     },
     sync: (label) => {
-      view.banner(`${label} SYNC`, `GIFTS CHARGE x${weights.gate.syncMul} THIS MINUTE`, '#ff8be0', 4);
-      say(`${label.replace(':', ' ')}. Sync minute. The portal charges double.`, 3);
+      const m = Number(weights.gate.syncMul) || 1;
+      if (m <= 1) return;
+      view.banner(`${label} SYNC`, `GIFTS CHARGE x${m} THIS MINUTE`, '#ff8be0', 4);
+      say(`${label.replace(':', ' ')}. Sync minute. The portal charges ${m === 2 ? 'double' : m + ' times'}.`, 3);
     },
     dial: (gi, standby) => {
       const g = gt.gates[gi];
@@ -95,7 +108,7 @@ const gt = new GateTerminal({
         const first = d.passengers[0].name;
         view.banner('GATE OPEN', n === 1 ? first.toUpperCase() : `${first.toUpperCase()} +${n - 1}`, '#ffffff', 3);
         say(n === 1 ? `Gate open. ${speakable(first)}, step through.` : `Gate open. ${speakable(first)} and ${n - 1} more, step through.`, 2);
-        if (d.left) setTimeout(() => say(`${d.left} still in line for the next opening. Raise the portal to add seats.`, 1), 4500);
+        if (d.left) setTimeout(() => say(`${d.left} still in line. Raise the portal to add seats.`, 1), 4500);
       }
     },
     board: (p) => {
@@ -379,7 +392,7 @@ async function boot() {
   window.addEventListener('keydown', () => sfx.ensure());
   sfx.ensure();
   if (serverMode) {
-    setInterval(() => socket.emit('status', { ...gt.status(), fps: Math.round(fps), res: `${world.width}x${world.height}`, audio: sfx.ready, perf: perfSummary(), quality: quality.level }), 1000);
+    if (!preview) setInterval(() => socket.emit('status', { ...gt.status(), fps: Math.round(fps), res: `${world.width}x${world.height}`, audio: sfx.ready, perf: perfSummary(), quality: quality.level }), 1000);
   } else {
     // offline demo: a small crowd that picks gates and sends gifts
     mock.chaos(params.get('chaos') || 'low');

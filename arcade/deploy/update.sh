@@ -8,6 +8,8 @@ cd "$REPO_DIR"
 # Optional: a branch to switch to first. Examples:
 #   bash ~/TiktokApps/arcade/deploy/update.sh arena-v1-stable              (old arena only, revert)
 #   bash ~/TiktokApps/arcade/deploy/update.sh claude/confident-pascal-8nd2c3 (latest: arena + gate)
+# The copy of this script on arena-v1-stable is older and ignores the argument, so
+# to come back from the revert, switch branch with git first (see GOOGLE_CLOUD.md).
 # With no argument it updates whatever branch is checked out now.
 BRANCH="${1:-}"
 if [ -n "$BRANCH" ]; then

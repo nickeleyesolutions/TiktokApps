@@ -18,6 +18,10 @@ const SANS = (wt, px) => `${wt} ${px}px system-ui, -apple-system, "Segoe UI", Ro
 const SEAT_Y = 824;
 const LEG = { x: 476, y: 872, w: 156 };
 const short = (s, n) => (s.length > n ? s.slice(0, n - 1) + '.' : s);
+const clock = (t) => {
+  const s = Math.ceil(Math.max(0, t));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+};
 
 export class GateView {
   constructor() {
@@ -71,7 +75,12 @@ export class GateView {
       return;
     }
     this.cards.push({ p, cls: p.cls, upgraded, seat, t: 0 });
-    if (this.cards.length > 12) this.cards.shift();
+    if (this.cards.length > 12) {
+      // over the cap: drop the lowest class waiting (oldest among ties), never a bigger pass
+      let k = 0;
+      for (let i = 1; i < this.cards.length; i++) if (this.cards[i].cls < this.cards[k].cls) k = i;
+      this.cards.splice(k, 1);
+    }
   }
 
   banner(text, sub, color, dur = 2.6) {
@@ -99,7 +108,7 @@ export class GateView {
 
   // someone who joined while the gate was open walks straight in from the end of the lounge
   boardLate(p) {
-    this.walkers.push({ p, x0: 700, y0: SEAT_Y - 16, t: 0 });
+    this.walkers.push({ p, x0: 600, y0: SEAT_Y - 16, t: 0 });
   }
 
   mote(color, speed = 1) {
@@ -522,7 +531,7 @@ export class GateView {
     ctx.fillText(p.ampm, x + 26 + hmW, y + 48);
 
     // countdown / phase
-    const phaseTxt = gt.phase === 'boarding' ? `DEPARTS IN ${Math.floor(Math.max(0, gt.t) / 60)}:${String(Math.ceil(Math.max(0, gt.t)) % 60).padStart(2, '0')}` : gt.phase === 'dial' ? 'DIALING...' : gt.phase === 'open' ? 'GATE OPEN · BOARDING' : 'SAFE TRAVELS';
+    const phaseTxt = gt.phase === 'boarding' ? `DEPARTS IN ${clock(gt.t)}` : gt.phase === 'dial' ? 'DIALING...' : gt.phase === 'open' ? 'GATE OPEN · BOARDING' : 'SAFE TRAVELS';
     ctx.font = ORB(700, 16);
     ctx.fillStyle = gt.phase === 'boarding' ? '#5effc8' : '#ffd34a';
     ctx.fillText(phaseTxt, x + 20, y + 106);
@@ -619,7 +628,7 @@ export class GateView {
       let st;
       let sc = '#8c9ad0';
       if (r === 0) {
-        st = gt.phase === 'boarding' ? (gt.charter === gi ? 'CHARTERED' : 'BOARDING') : gt.phase === 'dial' ? 'DIALING' : gt.phase === 'open' ? 'GATE OPEN' : 'DEPARTED';
+        st = gt.phase === 'boarding' ? (gt.charter === gi ? (gt.charterBy != null ? 'CHARTERED' : 'PRIORITY') : 'BOARDING') : gt.phase === 'dial' ? 'DIALING' : gt.phase === 'open' ? 'GATE OPEN' : 'DEPARTED';
         sc = gt.phase === 'boarding' ? (Math.sin(time * 5) > -0.3 ? '#5effc8' : '#1d6b52') : '#ffd34a';
       } else if (waiting[gi]) {
         st = `${waiting[gi]} IN LINE`;
@@ -639,7 +648,7 @@ export class GateView {
     const col = TIER_COLORS[gt.tier];
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    const txt = `PORTAL ${Math.round(gt.strength)}%  ·  ${TIER_NAMES[gt.tier]}  ·  ${gt.capacity() >= 40 ? 'ALL ABOARD' : gt.capacity() + ' SEATS'}`;
+    const txt = `PORTAL ${Math.round(gt.strength)}%  ·  ${TIER_NAMES[gt.tier]}  ·  ${gt.capacity() >= gt.g.maxLine ? 'ALL ABOARD' : gt.capacity() + ' SEATS'}`;
     ctx.font = ORB(900, 15);
     ctx.lineWidth = 4;
     ctx.strokeStyle = '#05030c';
@@ -699,10 +708,12 @@ export class GateView {
     ctx.textAlign = 'right';
     ctx.font = ORB(700, 14);
     ctx.fillStyle = '#ffd34a';
-    ctx.fillText(`${order.length} IN LINE  ·  ${fmt(gt.traveled)} CROSSED`, 686, 776);
+    ctx.fillText(`${order.length} IN LINE  ·  ${fmt(gt.traveled)} CROSSED`, 616, 776);
     this.seatOf.clear();
+    // stays left of TikTok's side buttons (x 632+ from y 640)
     const x0 = 64;
-    const step = (W - 2 * x0) / (seats - 1);
+    const x1 = 596;
+    const step = (x1 - x0) / (seats - 1);
     const walking = new Set(this.walkers.map((wk) => wk.p.id));
     for (let k = 0; k < seats; k++) {
       const x = x0 + k * step;
@@ -732,7 +743,7 @@ export class GateView {
       }
       if (!p) {
         ctx.textAlign = 'center';
-        ctx.font = SANS(700, 13);
+        ctx.font = SANS(700, 14);
         ctx.fillStyle = '#6a76b0';
         ctx.fillText('OPEN', x, y - 16);
         continue;
@@ -756,14 +767,14 @@ export class GateView {
       }
       // gate tag
       const g = gt.gates[p.gate];
-      roundRectPath(ctx, x + 6, y - 40, 26, 15, 4);
+      roundRectPath(ctx, x + 4, y - 42, 30, 18, 5);
       ctx.fillStyle = '#05060f';
       ctx.fill();
       ctx.strokeStyle = g.color;
       ctx.lineWidth = 1;
       ctx.stroke();
       ctx.textAlign = 'center';
-      ctx.font = ORB(900, 11);
+      ctx.font = ORB(900, 14);
       ctx.fillStyle = g.color;
       ctx.fillText(String(p.gate + 1), x + 19, y - 32);
       ctx.font = SANS(800, 14);
@@ -887,13 +898,25 @@ export class GateView {
       ctx.beginPath();
       ctx.arc(x + 17, yy + 9, 5, 0, TAU);
       ctx.fill();
+      const ct = (coins >= 1000 ? Math.round(coins / 100) / 10 + 'K' : String(coins)) + '+';
+      ctx.font = SANS(700, 14);
+      const cw = ctx.measureText(ct).width;
       ctx.textAlign = 'left';
       ctx.font = SANS(800, 14);
-      ctx.fillText(nm, x + 26, yy + 9);
+      // squeeze a long class name rather than shrink the coin number below 14 px
+      const room = w - 12 - cw - 6 - 26;
+      const nw = ctx.measureText(nm).width;
+      if (nw > room) {
+        ctx.save();
+        ctx.translate(x + 26, yy + 9);
+        ctx.scale(room / nw, 1);
+        ctx.fillText(nm, 0, 0);
+        ctx.restore();
+      } else ctx.fillText(nm, x + 26, yy + 9);
       ctx.textAlign = 'right';
-      ctx.font = SANS(700, 13);
+      ctx.font = SANS(700, 14);
       ctx.fillStyle = '#ffffff';
-      ctx.fillText((coins >= 1000 ? Math.round(coins / 100) / 10 + 'K' : String(coins)) + '+', x + w - 12, yy + 9);
+      ctx.fillText(ct, x + w - 12, yy + 9);
       yy += 21;
     }
     yy += 4;
