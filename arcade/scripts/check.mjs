@@ -599,6 +599,126 @@ console.log('gate terminal');
     gt.handle(like('l', 1e9));
     assert.ok(Math.abs(gt.chargeOf(a) - 1000 * w.gate.perTap) < 1e-9);
   });
+  test('gate: gate:light pads from rotation without repeating the current trio', () => {
+    const { gt, w } = mk();
+    const cur = [...gt.lit];
+    gt.command({ type: 'gate:light', gates: [cur[0] + 1, 99, cur[0] + 1] });
+    gt.command({ type: 'gate:end' });
+    run(gt, w.gate.lockSeconds + w.gate.emptyCutsceneSeconds + 0.2);
+    assert.equal(gt.lit[0], cur[0], 'host-chosen gate is honoured');
+    assert.equal(new Set(gt.lit).size, 3);
+    assert.ok(gt.lit.slice(1).every((i) => !cur.includes(i)), 'padding skips the current trio');
+  });
+  test('gate: round, end, skip, charge, clear commands', () => {
+    const { gt } = mk();
+    gt.command({ type: 'gate:charge', gate: gt.lit[1] + 1, value: 80 });
+    assert.equal(gt.status().leader, gt.lit[1] + 1);
+    gt.command({ type: 'gate:end' }); assert.equal(gt.phase, 'lock');
+    gt.command({ type: 'gate:skip' }); assert.equal(gt.phase, 'round');
+    gt.handle(chat('c', String(gt.lit[0] + 1)));
+    gt.command({ type: 'gate:clear' });
+    assert.equal(gt.viewers.get('c').crew, null);
+    const r = gt.round; gt.command({ type: 'gate:round' }); assert.equal(gt.round, r + 1);
+  });
+  test('gate: gate:strength, gate:dial and gate:time', () => {
+    const { gt, log } = mk();
+    gt.command({ type: 'gate:strength', value: 40 });
+    for (const gi of gt.lit) assert.equal(gt.chargeOf(gi), 40);
+    gt.command({ type: 'gate:dial', n: 7 });
+    assert.deepEqual(gt.nextLit[0], 6);
+    gt.command({ type: 'gate:time', text: '  ' + 'x'.repeat(40) });
+    assert.equal(gt.timeMsg.length, 32);
+    assert.ok(log.some((l) => l[0] === 'timeMsg' && l[1] === gt.timeMsg));
+    gt.command({ type: 'gate:time', text: '' });
+    assert.equal(gt.timeMsg, gt.g.timeMessage);
+  });
+  test('gate: status values are finite and shaped for the server', () => {
+    const { gt } = mk();
+    gt.handle(chat('s', String(gt.lit[2] + 1)));
+    const s = gt.status();
+    assert.equal(s.mode, 'gate');
+    for (const k of ['round', 't', 'leader', 'trailing', 'ascended']) assert.ok(Number.isFinite(s[k]), k);
+    assert.equal(s.lit.length, 3);
+    for (const l of s.lit) for (const k of ['gate', 'charge', 'fighters', 'kos']) assert.ok(Number.isFinite(l[k]), k);
+    assert.equal(s.last, null);
+    gt.command({ type: 'gate:end' });
+    const s2 = gt.status();
+    assert.equal(s2.last.round, 1);
+    assert.ok(Array.isArray(s2.last.helpers) && typeof s2.last.dest === 'string');
+  });
+  test('gate: snapshot mid-round and mid-cutscene loses nobody', () => {
+    const A = mk(), B = mk(), C = mk();
+    A.gt.handle(chat('m', String(A.gt.lit[1] + 1))); A.gt.handle(like('m', 7)); A.gt.handle(gift('m', 100));
+    B.gt.restore(JSON.parse(JSON.stringify(A.gt.serialize())));
+    assert.equal(B.gt.viewers.get('m').crew, A.gt.lit[1]);
+    assert.equal(B.gt.chargeOf(A.gt.lit[1]), A.gt.chargeOf(A.gt.lit[1]));
+    assert.equal(B.gt.t, A.gt.t);
+    assert.equal(B.gt.viewers.get('m').act, A.gt.viewers.get('m').act, 'activity counter survives');
+    assert.equal(B.gt.viewers.get('m').seq, A.gt.viewers.get('m').seq);
+    run(A.gt, A.w.gate.roundSeconds + A.w.gate.lockSeconds + 0.2); // in cutscene
+    C.gt.restore(JSON.parse(JSON.stringify(A.gt.serialize())));
+    assert.equal(C.gt.phase, 'round');
+    assert.equal(C.gt.last.members[0].id, 'm');
+    assert.equal(C.gt.viewers.get('m').coins, 100);
+  });
+  test('gate: snapshot is JSON-safe and keeps pruning order and home gates', () => {
+    const A = mk({ maxViewers: 3 }), B = mk({ maxViewers: 3 });
+    A.gt.handle(chat('h', String(A.gt.lit[0] + 1)));
+    A.gt.handle(like('h', 1));
+    const s = A.gt.serialize();
+    assert.deepEqual(JSON.parse(JSON.stringify(s)), s, 'no Infinity or Map in the snapshot');
+    B.gt.restore(JSON.parse(JSON.stringify(s)));
+    assert.equal(B.gt.viewers.get('h').home, A.gt.lit[0]);
+    assert.equal(B.gt.crews.get(A.gt.lit[0]).size, 1);
+  });
+  test('gate: a v1 snapshot restores safely and keeps badge coins', () => {
+    const { gt } = mk();
+    gt.restore({ pointer: 4, line: [{ id: 'old', name: 'Old', avatar: '', gate: 2, coins: 1000, cls: 3, seq: 1 }], choices: [['old', 2]], banked: [['b', 10]], strength: 50, charter: null });
+    assert.equal(gt.phase, 'round');
+    assert.equal(gt.viewers.get('old').coins, 1000);
+    assert.equal(gt.viewers.get('b').coins, 10);
+    assert.equal(gt.lit.length, 3);
+    for (const bad of [{}, { line: null, banked: 'x' }, { line: [null, 5, { id: 'z' }], banked: [null, ['q']] }, null, 7]) {
+      const t = mk().gt;
+      t.restore(bad);
+      assert.equal(t.phase, 'round');
+      assert.equal(t.lit.length, 3);
+    }
+  });
+  test('gate: non-finite gifts never reach charge, seekers or coins', () => {
+    const { gt } = mk();
+    const a = gt.lit[0];
+    gt.handle(chat('i', String(a + 1)));
+    gt.handle({ type: 'gift', user: u('i'), gift: { id: 'x', name: 'G', coins: 100 }, delta: Infinity, total: 1 });
+    gt.handle({ type: 'gift', user: u('i'), gift: { id: 'x', name: 'G', coins: Infinity }, delta: 1, total: 1 });
+    gt.handle({ type: 'gift', user: u('i'), gift: { id: 'x', name: 'G', coins: 1e200 }, delta: 1e200, total: 1 });
+    assert.equal(gt.chargeOf(a), 0);
+    assert.equal(gt.viewers.get('i').coins, 0);
+    gt.handle({ type: 'gift', user: u('i'), gift: { id: 'x', name: 'G', coins: -5 }, delta: 1, total: 1 });
+    gt.handle({ type: 'gift', user: u('i'), gift: { id: 'x', name: 'G', coins: NaN }, delta: 1, total: 1 });
+    assert.equal(gt.viewers.get('i').coins, 0);
+    assert.equal(gt.chargeOf(a), 0);
+  });
+  test('gate: a gift during a sync minute adds syncMul times the points', () => {
+    const A = mk(), B = mk();
+    for (const t of [A, B]) t.gt.handle(chat('y', String(t.gt.lit[0] + 1)));
+    B.gt.sync = '11:11';
+    A.gt.handle(gift('y', 100, 3));
+    B.gt.handle(gift('y', 100, 3));
+    const a = A.gt.pool.get(A.gt.lit[0]).gift, b = B.gt.pool.get(B.gt.lit[0]).gift;
+    assert.ok(a > 0);
+    assert.ok(Math.abs(b - a * A.w.gate.syncMul) < 1e-9);
+  });
+  test('gate: a gift event with gift: {} is harmless', () => {
+    const { gt } = mk();
+    const a = gt.lit[0];
+    gt.handle(chat('e', String(a + 1)));
+    gt.handle({ type: 'gift', user: u('e'), gift: {}, delta: 1, total: 1 });
+    gt.handle({ type: 'gift', user: u('e'), delta: 1, total: 1 });
+    assert.ok(Number.isFinite(gt.chargeOf(a)));
+    assert.equal(gt.chargeOf(a), 0);
+    assert.equal(gt.viewers.get('e').coins, 0);
+  });
 }
 
 // ------------------------------------------------------ tiktok bridge retry policy

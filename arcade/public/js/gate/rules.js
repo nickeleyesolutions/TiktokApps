@@ -183,30 +183,34 @@ export class GateTerminal {
     let v = this.viewers.get(user.id);
     if (!v) {
       this.prune();
-      v = {
-        id: user.id,
-        name: this.safeName(user.name || user.uid),
-        avatar: user.avatar || '',
-        coins: 0,
-        cls: classFor(0, this.g),
-        home: null,
-        crew: null,
-        banked: { free: 0, gift: 0 },
-        taps: 0,
-        chats: 0,
-        kos: 0,
-        shares: 0,
-        lastChatAt: -1e9, // finite, so a snapshot round-trips through JSON
-        followed: false,
-        seq: ++this.seq,
-        act: 0,
-      };
+      v = this.newViewer(user.id, this.safeName(user.name || user.uid), user.avatar || '');
       this.viewers.set(user.id, v);
     } else if (user.avatar && !v.avatar) {
       v.avatar = user.avatar;
     }
     v.act = ++this.tick;
     return v;
+  }
+
+  newViewer(id, name, avatar) {
+    return {
+      id,
+      name,
+      avatar,
+      coins: 0,
+      cls: classFor(0, this.g),
+      home: null,
+      crew: null,
+      banked: { free: 0, gift: 0 },
+      taps: 0,
+      chats: 0,
+      kos: 0,
+      shares: 0,
+      lastChatAt: -1e9, // finite, so a snapshot round-trips through JSON
+      followed: false,
+      seq: ++this.seq,
+      act: 0,
+    };
   }
 
   // Make room for one more viewer: drop the least recently active viewers
@@ -358,8 +362,10 @@ export class GateTerminal {
   // outside a round. Streak packets (delta) multiply, never exponentiate.
   onGift(e) {
     const delta = e.delta;
-    if (!(delta > 0)) return;
-    const coins = Number(e.gift && e.gift.coins) || 0;
+    if (!(delta > 0) || !Number.isFinite(delta)) return;
+    let coins = Number(e.gift && e.gift.coins);
+    if (coins === Infinity || !Number.isFinite(delta * (Number.isFinite(coins) ? coins : 0))) return;
+    if (!(coins > 0)) coins = 0; // NaN, missing or negative counts as 0 coins
     const v = this.viewer(e.user);
     const before = v.cls;
     v.coins += delta * coins;
@@ -389,6 +395,245 @@ export class GateTerminal {
     if (v.followed) return;
     v.followed = true;
     this.addFree(v, this.g.perFollow, 'follow');
+  }
+
+  // ------------------------------------------------------------ commands
+  command(c) {
+    if (!c) return;
+    const g = this.g;
+    switch (c.type) {
+      case 'gate:round':
+        this.startRound();
+        break;
+      case 'gate:end':
+      case 'gate:depart':
+        if (this.phase === 'round') this.lockRound();
+        break;
+      case 'gate:skip':
+        if (this.phase === 'lock' || this.phase === 'cutscene') this.startRound();
+        break;
+      case 'gate:light':
+        this.setNextLit(c.gates);
+        break;
+      case 'gate:dial':
+        this.setNextLit([c.n]);
+        break;
+      case 'gate:charge': {
+        const gi = Number(c.gate) - 1;
+        const val = Number(c.value);
+        if (this.pool.has(gi) && Number.isFinite(val)) this.pool.set(gi, { free: Math.max(0, val), gift: 0 });
+        break;
+      }
+      case 'gate:strength': {
+        const val = Number(c.value);
+        if (Number.isFinite(val)) for (const gi of this.lit) this.pool.set(gi, { free: Math.max(0, val), gift: 0 });
+        break;
+      }
+      case 'gate:clear':
+        for (const crew of this.crews.values()) crew.clear();
+        for (const v of this.viewers.values()) v.crew = null;
+        this.clash.clear();
+        this.clash.setLit(this.lit); // wardens refill
+        break;
+      case 'gate:time':
+        this.timeMsg = String(c.text || '').trim().toUpperCase().slice(0, 32) || g.timeMessage;
+        this.emit('timeMsg', this.timeMsg);
+        break;
+      default:
+        break;
+    }
+  }
+
+  // 1-based gate numbers from the host; dedupe, keep 1..N, pad from the rotation
+  // skipping the current trio and the chosen gates.
+  setNextLit(list) {
+    const N = this.gates.length;
+    const k = Math.max(1, Math.min(N, Math.round(this.g.litCount) || 3));
+    const chosen = [];
+    for (const x of Array.isArray(list) ? list : []) {
+      const n = Number(x);
+      if (!Number.isInteger(n) || n < 1 || n > N) continue;
+      if (!chosen.includes(n - 1) && chosen.length < k) chosen.push(n - 1);
+    }
+    if (!chosen.length) return;
+    for (const skipLit of [true, false]) {
+      for (let j = 0; j < N && chosen.length < k; j++) {
+        const gi = (this.pointer + j) % N;
+        if (chosen.includes(gi) || (skipLit && this.lit.includes(gi))) continue;
+        chosen.push(gi);
+      }
+    }
+    this.nextLit = chosen;
+  }
+
+  // ------------------------------------------------------------ status
+  // Counters only: no roster is sorted here.
+  status() {
+    const g = this.g;
+    const lead = this.leader();
+    const goal = Math.max(g.chargeGoal, lead >= 0 ? this.chargeOf(lead) : 0, 1);
+    const lit = this.lit.map((gi) => {
+      const gate = this.gates[gi] || {};
+      let kos = 0;
+      const crew = this.crews.get(gi);
+      if (crew) for (const id of crew.keys()) kos += (this.viewers.get(id) || {}).kos || 0;
+      return {
+        gate: gi + 1,
+        dest: gate.name,
+        era: gate.era,
+        charge: Math.round((100 * this.chargeOf(gi)) / goal),
+        fighters: this.members(gi),
+        kos,
+      };
+    });
+    const l = this.last;
+    return {
+      mode: 'gate',
+      phase: this.phase,
+      round: this.round,
+      t: Math.max(0, Math.ceil(this.t)),
+      lit,
+      leader: lead + 1,
+      trailing: this.trailing() + 1,
+      sync: this.sync,
+      timeMsg: this.timeMsg,
+      last: l ? { round: l.round, gate: l.gate + 1, dest: l.dest, era: l.era, fighters: l.fighters, helpers: l.helpers.map((h) => h.name) } : null,
+      ascended: this.ascended,
+    };
+  }
+
+  // ------------------------------------------------------------ snapshot
+  serialize() {
+    const rows = [...this.viewers.values()].sort((a, b) => b.seq - a.seq).slice(0, 500);
+    const have = new Set(rows.map((v) => v.id));
+    for (const crew of this.crews.values()) {
+      for (const id of crew.keys()) {
+        const v = this.viewers.get(id);
+        if (v && !have.has(id)) {
+          have.add(id);
+          rows.push(v);
+        }
+      }
+    }
+    return {
+      v: 2,
+      round: this.round,
+      phase: this.phase,
+      t: this.t,
+      time: this.time,
+      pointer: this.pointer,
+      lit: this.lit.slice(),
+      nextLit: this.nextLit ? this.nextLit.slice() : null,
+      pool: [...this.pool].map(([gi, p]) => [gi, p.free, p.gift]),
+      viewers: rows
+        .sort((a, b) => a.seq - b.seq)
+        .map((v) => ({
+          id: v.id, name: v.name, avatar: v.avatar, coins: v.coins, cls: v.cls, home: v.home, crew: v.crew,
+          banked: { free: v.banked.free, gift: v.banked.gift }, taps: v.taps, chats: v.chats, kos: v.kos,
+          shares: v.shares, lastChatAt: v.lastChatAt, followed: v.followed, seq: v.seq, act: v.act,
+        })),
+      crews: [...this.crews].map(([gi, c]) => [gi, [...c.keys()].sort((a, b) => ((this.viewers.get(a) || {}).seq || 0) - ((this.viewers.get(b) || {}).seq || 0))]),
+      last: this.last ? JSON.parse(JSON.stringify(this.last)) : null,
+      ascended: this.ascended,
+      timeMsg: this.timeMsg,
+    };
+  }
+
+  restore(s) {
+    try {
+      this.restoreInner(s && typeof s === 'object' ? s : {});
+    } catch {
+      this.viewers = new Map();
+      this.startRound();
+    }
+  }
+
+  restoreInner(s) {
+    const N = this.gates.length;
+    const num = (x, d = 0) => (Number.isFinite(Number(x)) ? Number(x) : d);
+    const gate = (x) => (Number.isInteger(x) && x >= 0 && x < N ? x : null);
+    const max = Math.max(1, Math.round(this.g.maxViewers) || 5000);
+    this.viewers = new Map();
+    this.crews = new Map();
+    this.pool = new Map();
+    this.clash.clear();
+    this.seq = 0;
+    this.tick = 0;
+    this.last = null;
+    this.nextLit = null;
+    if (typeof s.timeMsg === 'string' && s.timeMsg) this.timeMsg = s.timeMsg.slice(0, 32);
+    this.ascended = Math.max(0, num(s.ascended));
+    this.pointer = ((Math.round(num(s.pointer)) % N) + N) % N;
+
+    if (s.v !== 2) {
+      // v1 (old line / banked shape): keep badge coins, then a fresh round
+      const add = (id, name, avatar, coins) => {
+        if (id == null || this.viewers.size >= max) return;
+        let v = this.viewers.get(id);
+        if (!v) {
+          v = this.newViewer(id, this.safeName(name || String(id)), typeof avatar === 'string' ? avatar : '');
+          this.viewers.set(id, v);
+        }
+        v.coins += Math.max(0, num(coins));
+        v.cls = classFor(v.coins, this.g);
+      };
+      for (const p of Array.isArray(s.line) ? s.line : []) if (p && typeof p === 'object') add(p.id, p.name, p.avatar, p.coins);
+      for (const b of Array.isArray(s.banked) ? s.banked : []) if (Array.isArray(b)) add(b[0], '', '', b[1]);
+      this.startRound();
+      return;
+    }
+
+    this.round = Math.max(0, Math.round(num(s.round)));
+    this.time = num(s.time);
+    const rows = (Array.isArray(s.viewers) ? s.viewers : []).filter((r) => r && r.id != null).slice(-max);
+    for (const r of rows) {
+      const v = this.newViewer(r.id, this.safeName(r.name || String(r.id)), typeof r.avatar === 'string' ? r.avatar : '');
+      v.coins = Math.max(0, num(r.coins));
+      v.cls = classFor(v.coins, this.g);
+      v.home = gate(r.home);
+      v.banked = { free: Math.max(0, num(r.banked && r.banked.free)), gift: Math.max(0, num(r.banked && r.banked.gift)) };
+      v.taps = num(r.taps);
+      v.chats = num(r.chats);
+      v.kos = num(r.kos);
+      v.shares = num(r.shares);
+      v.lastChatAt = num(r.lastChatAt, -1e9);
+      v.followed = !!r.followed;
+      v.seq = num(r.seq, v.seq);
+      v.act = num(r.act);
+      this.seq = Math.max(this.seq, v.seq);
+      this.tick = Math.max(this.tick, v.act);
+      this.viewers.set(v.id, v);
+    }
+    this.lit = (Array.isArray(s.lit) ? s.lit : []).filter((x) => gate(x) != null);
+    const nl = Array.isArray(s.nextLit) ? s.nextLit.filter((x) => gate(x) != null) : [];
+    this.nextLit = nl.length ? nl : null;
+    this.last = s.last && typeof s.last === 'object' ? s.last : null;
+    if (s.phase !== 'round' || !this.lit.length) {
+      this.startRound();
+      return;
+    }
+    this.phase = 'round';
+    this.t = num(s.t, this.g.roundSeconds);
+    this.leadGi = null;
+    this.pool = new Map(this.lit.map((gi) => [gi, { free: 0, gift: 0 }]));
+    for (const [gi, free, gift] of Array.isArray(s.pool) ? s.pool : []) {
+      if (this.pool.has(gi)) this.pool.set(gi, { free: Math.max(0, num(free)), gift: Math.max(0, num(gift)) });
+    }
+    this.crews = new Map(this.lit.map((gi) => [gi, new Map()]));
+    for (const v of this.viewers.values()) v.crew = null;
+    this.clash.setLit(this.lit);
+    for (const [gi, ids] of Array.isArray(s.crews) ? s.crews : []) {
+      const crew = this.crews.get(gi);
+      if (!crew || !Array.isArray(ids)) continue;
+      for (const id of ids) {
+        const v = this.viewers.get(id);
+        if (!v || v.crew != null) continue;
+        const m = { id: v.id, name: v.name, avatar: v.avatar, cls: v.cls, seq: v.seq };
+        crew.set(v.id, m);
+        v.crew = gi;
+        this.clash.add(gi, m);
+      }
+    }
   }
 
   // ------------------------------------------------------------ clock
