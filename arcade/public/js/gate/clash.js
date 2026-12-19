@@ -106,7 +106,8 @@ export class Clash {
     const g = this.g;
     this.time += dt;
 
-    // respawn; a member coming back rotates with the reserve head
+    // respawn; a member who died in this slot rotates with the reserve head
+    // (one promoted into the slot while it was down has not fought yet: stays)
     for (const f of this.fighters) {
       if (f.alive) continue;
       f.respawnT -= dt;
@@ -115,20 +116,27 @@ export class Clash {
       f.respawnT = 0;
       f.max = Math.max(1, finite(g.fighterHp, 1));
       f.hp = f.max;
+      const died = f.died;
+      f.died = false;
       const res = this.reserveOf(f.gi);
-      if (!f.warden && res.length > 0) {
+      if (!f.warden && died && res.length > 0) {
         res.push(f.m);
         this.assign(f, res.shift());
       }
     }
 
-    // held damage lands on the next living fighter of that gate
-    for (const [gi, list] of this.held) {
-      if (!list.length) continue;
-      const f = this.crewOf(gi).filter((x) => x.alive).sort((a, b) => a.slot - b.slot)[0];
-      if (!f) continue;
-      this.held.set(gi, []);
-      for (const h of list) if (f.alive) this.hit(f, h.dmg, h.gi, h.killerId, h.source);
+    // held damage: each entry lands on the lowest-slot living fighter of that
+    // gate; after a KO the next entry takes the next one. With nobody alive
+    // the rest stays held, so no gift value is lost.
+    for (const [vg, list] of this.held) {
+      let i = 0;
+      while (i < list.length) {
+        const f = this.lowestAlive(vg);
+        if (!f) break;
+        const h = list[i++];
+        this.hit(f, h.dmg, h.gi, h.killerId, h.source);
+      }
+      if (i) list.splice(0, i);
     }
 
     this.place();
@@ -199,6 +207,12 @@ export class Clash {
     return this.fighters.filter((f) => f.gi === gi);
   }
 
+  lowestAlive(gi) {
+    let best = null;
+    for (const f of this.fighters) if (f.gi === gi && f.alive && (!best || f.slot < best.slot)) best = f;
+    return best;
+  }
+
   reserveOf(gi) {
     let r = this.reserve.get(gi);
     if (!r) this.reserve.set(gi, (r = []));
@@ -220,7 +234,7 @@ export class Clash {
     const f = {
       key: 0, gi, station: this.stationOf(gi), slot,
       id: null, warden: true, name: '', avatar: '', cls: 0, m: null,
-      hp: max, max, atb: (slot * 0.137) % 1, x: 0, y: 0, alive: true, respawnT: 0,
+      hp: max, max, atb: (slot * 0.137) % 1, x: 0, y: 0, alive: true, respawnT: 0, died: false,
     };
     this.assign(f, m);
     this.fighters.push(f);
@@ -228,9 +242,11 @@ export class Clash {
   }
 
   // Put a member (or a warden, m = null) into a fighter's slot. The slot keeps
-  // its gauge and respawn state; a living slot comes in at full hp.
+  // its gauge and respawn state; a living slot comes in at full hp. The new
+  // occupant has not died here, so it is not rotated out on respawn.
   assign(f, m) {
     f.key = this.nextKey++;
+    f.died = false;
     f.m = m || null;
     f.warden = !m;
     f.id = m ? m.id : null;
@@ -295,18 +311,20 @@ export class Clash {
     if (f.hp > 0) return;
     f.hp = 0;
     f.alive = false;
+    f.died = true;
     f.atb = 0;
     f.respawnT = Math.max(0, finite(this.g.respawnSeconds));
     this.env.onKo(gi, killerId ?? null, f.id, source);
   }
 
-  // Bank damage for the next fighter of gate vg that becomes alive. Consecutive
-  // entries from the same source merge, so the list stays short.
+  // Bank damage for the next fighter of gate vg that becomes alive. Entries
+  // merge by (attacker gate, killer, source), so alternating gifters do not
+  // grow the list: one entry per (attacker gate, killer, source).
   hold(vg, dmg, gi, killerId, source) {
     let list = this.held.get(vg);
     if (!list) this.held.set(vg, (list = []));
-    const last = list[list.length - 1];
-    if (last && last.gi === gi && last.killerId === killerId && last.source === source) last.dmg += dmg;
+    const same = list.find((h) => h.gi === gi && h.killerId === killerId && h.source === source);
+    if (same) same.dmg += dmg;
     else list.push({ dmg, gi, killerId, source });
   }
 }

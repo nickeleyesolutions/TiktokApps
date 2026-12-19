@@ -731,6 +731,88 @@ console.log('gate terminal');
     assert.equal(gt.chargeOf(a), 0);
     assert.equal(gt.viewers.get('e').coins, 0);
   });
+  test('gate: attack KOs charge the free pool, seeker KOs the gift pool', () => {
+    const { gt, w } = mk();
+    const a = gt.lit[0];
+    gt.handle(chat('k', String(a + 1)));
+    gt.onKo(a, 'k', null, 'attack');
+    assert.equal(gt.pool.get(a).free, w.gate.perKO);
+    gt.onKo(a, 'k', null, 'seeker');
+    assert.equal(gt.pool.get(a).gift, w.gate.perKO);
+    assert.equal(gt.viewers.get('k').kos, 2);
+  });
+  test('gate: a warden KO adds no charge; KOs in lock add nothing; a KO emits ko', () => {
+    const { gt, w, log } = mk();
+    const a = gt.lit[0];
+    gt.handle(chat('k', String(a + 1)));
+    gt.onKo(a, null, 'k', 'attack');
+    assert.equal(gt.chargeOf(a), 0, 'warden kill: no charge');
+    gt.onKo(a, 'k', null, 'attack');
+    assert.ok(log.some(([n, gi, killer, victim, src]) => n === 'ko' && gi === a && killer === 'k' && victim === null && src === 'attack'));
+    gt.command({ type: 'gate:end' });
+    const before = gt.viewers.get('k').kos;
+    const n = log.length;
+    gt.onKo(a, 'k', null, 'seeker');
+    assert.equal(gt.viewers.get('k').kos, before, 'lock freezes the standings');
+    assert.equal(log.length, n, 'nothing emitted in lock');
+    assert.equal(gt.pool.get(a).gift, 0);
+    assert.equal(gt.pool.get(a).free, w.gate.perKO);
+  });
+  test('gate: KO charge lands on the reported gate even after a crew switch or prune', () => {
+    const { gt, w } = mk();
+    const [a, b] = gt.lit;
+    gt.handle(chat('k', String(a + 1)));
+    gt.handle(chat('k', String(b + 1))); // switched crews after the shot
+    gt.onKo(a, 'k', null, 'attack');
+    assert.equal(gt.pool.get(a).free, w.gate.perKO);
+    assert.equal(gt.pool.get(b).free, 0);
+    assert.equal(gt.viewers.get('k').kos, 1);
+    gt.onKo(a, 'gone', null, 'attack'); // viewer no longer remembered
+    assert.equal(gt.pool.get(a).free, 2 * w.gate.perKO);
+    assert.equal(gt.viewers.has('gone'), false);
+  });
+  test('gate: seeker KO charge goes through the gift soft cap', () => {
+    const { gt, w } = mk({ perKO: 50 });
+    const a = gt.lit[0];
+    for (let i = 0; i < 10; i++) gt.onKo(a, 'k', null, 'seeker');
+    const G = 10 * w.gate.perKO;
+    assert.ok(Math.abs(gt.chargeOf(a) - G / (1 + G / w.gate.giftSoftCap)) < 1e-9);
+  });
+  test('gate: the fight runs in a round and its KOs charge the gates', () => {
+    const { gt, w, log } = mk();
+    const a = gt.lit[0];
+    gt.handle(chat('f', String(a + 1)));
+    run(gt, 20);
+    assert.ok(log.some(([n]) => n === 'attack'), 'fighters attack');
+    const mine = log.filter(([n, , killer]) => n === 'ko' && killer === 'f');
+    assert.equal(gt.viewers.get('f').kos, mine.length);
+    if (mine.length) assert.ok(gt.chargeOf(a) >= mine.length * w.gate.perKO - 1e-9);
+    gt.handle(gift('f', 10000, 5)); // 48 seekers of 15: every enemy takes more than its hp
+    run(gt, 3);
+    assert.ok(log.some(([n, , killer, , src]) => n === 'ko' && killer === 'f' && src === 'seeker'), 'gift seekers KO');
+  });
+  test('gate: same event sequence gives the same winner (fight included)', () => {
+    const play = () => { const { gt, w } = mk(); const [a, b, c] = gt.lit; gt.handle(chat('x', String(a + 1))); gt.handle(gift('x', 1000)); gt.handle(chat('y', String(b + 1))); gt.handle(like('y', 200)); gt.handle(share('z')); run(gt, w.gate.roundSeconds + 0.1); return gt.last.gate; };
+    assert.equal(play(), play());
+  });
+  test('gate: empty room for 20 rounds stays sane', () => {
+    const { gt, w } = mk();
+    for (let r = 0; r < 20; r++) run(gt, w.gate.roundSeconds + w.gate.lockSeconds + w.gate.emptyCutsceneSeconds + 0.2);
+    const s = gt.status();
+    assert.ok(gt.round >= 20 && gt.last.empty);
+    assert.equal(gt.clash.fighters.length, 3 * w.gate.minFighters);
+    assert.ok(s.lit.every((l) => Number.isFinite(l.charge)));
+  });
+  test('gate: fight sim cost stays small with full crews', () => {
+    const { gt } = mk();
+    for (const gi of gt.lit) for (let i = 0; i < 40; i++) gt.handle(chat(`c${gi}_${i}`, String(gi + 1)));
+    for (let i = 0; i < 30; i++) gt.handle(gift('c' + gt.lit[0] + '_0', 1000));
+    const t0 = performance.now();
+    for (let i = 0; i < 1800; i++) gt.update(1 / 60);
+    const ms = (performance.now() - t0) / 1800;
+    console.log(`      gate update avg ${ms.toFixed(3)} ms`);
+    assert.ok(ms < 1, 'rules + sim under 1 ms per frame');
+  });
 
   const { Clash } = await import('../public/js/gate/clash.js');
   const mkClash = () => { const w = clone(DEFAULT_WEIGHTS); const kos = []; const atk = []; const c = new Clash({ weights: () => w, onKo: (...a) => kos.push(a), onAttack: (a) => atk.push(a) }); return { c, w, kos, atk }; };
@@ -771,6 +853,97 @@ console.log('gate terminal');
     for (let i = 0; i < 12; i++) c.add(1, { id: 'r' + i, name: 'R', avatar: '', cls: 0 });
     step(c, 5);
     assert.ok(c.fighters.every((f) => !(f.y >= 640 && f.x >= 632)));
+  });
+  const mem = (id) => ({ id, name: id.toUpperCase(), avatar: '', cls: 0 });
+  const seekerHits = (c) => { const box = { dmg: 0 }; const hit = c.hit.bind(c); c.hit = (f, d, gi, k, src) => { if (src === 'seeker') box.dmg += d; return hit(f, d, gi, k, src); }; return box; };
+  test('clash: held seeker damage from several gifters is all applied, none dropped', () => {
+    const { c, w, kos } = mkClash();
+    w.gate.minFighters = 0;
+    c.setLit([1, 2]);
+    c.volley(1, 'p', 10, 6); // gate 2 is empty: 60 held for p
+    c.volley(1, 'q', 10, 6); // and 60 for q
+    assert.equal(c.held.get(2).reduce((s, h) => s + h.dmg, 0), 120);
+    const box = seekerHits(c);
+    c.add(2, mem('x')); // one fighter: p's 60 KOs it, q's 60 waits for the respawn
+    c.update(0.05);
+    assert.equal(box.dmg, 60);
+    assert.equal(c.held.get(2).reduce((s, h) => s + h.dmg, 0), 60, 'the rest stays held');
+    step(c, w.gate.respawnSeconds + 0.2);
+    assert.equal(box.dmg, 120, 'total applied equals total held');
+    assert.deepEqual(kos.filter((k) => k[3] === 'seeker').map((k) => k[1]), ['p', 'q']);
+  });
+  test('clash: held entries go to the next living fighter after a KO', () => {
+    const { c, w, kos } = mkClash();
+    w.gate.minFighters = 0;
+    c.setLit([1, 2]);
+    c.volley(1, 'p', 10, 6);
+    c.volley(1, 'q', 10, 6);
+    const box = seekerHits(c);
+    c.add(2, mem('x'));
+    c.add(2, mem('y'));
+    c.update(0.05);
+    assert.equal(box.dmg, 120);
+    assert.deepEqual(kos.map((k) => [k[1], k[2]]), [['p', 'x'], ['q', 'y']]);
+  });
+  test('clash: alternating gifters into an empty gate keep the held list small', () => {
+    const { c, w } = mkClash();
+    w.gate.minFighters = 0;
+    c.setLit([1, 2, 3]);
+    for (let i = 0; i < 500; i++) c.volley(1, i % 2 ? 'p' : 'q', 1, 6);
+    const list = c.held.get(2);
+    assert.ok(list.length <= 2, `held list has ${list.length} entries`);
+    assert.equal(list.reduce((s, h) => s + h.dmg, 0), 500 * 6);
+  });
+  test('clash: a reserve member promoted into a KO\'d slot fights before rotating out', () => {
+    const { c, w } = mkClash();
+    w.gate.minFighters = 1;
+    w.gate.maxFightersPerCrew = 1;
+    w.gate.fighterDamage = 0;
+    c.setLit([1, 2]);
+    for (const id of ['a', 'b', 'c']) c.add(1, mem(id)); // a fights, b and c wait
+    const slot = () => c.fighters.find((f) => f.gi === 1);
+    c.hit(slot(), 1000, 2, null, 'attack');
+    c.remove('a'); // b takes the dead slot without having died there
+    assert.equal(slot().id, 'b');
+    step(c, w.gate.respawnSeconds + 0.2);
+    assert.equal(slot().id, 'b', 'b gets its turn');
+    assert.deepEqual(c.reserve.get(1).map((m) => m.id), ['c']);
+    c.hit(slot(), 1000, 2, null, 'attack'); // b dies in its slot: now it rotates
+    step(c, w.gate.respawnSeconds + 0.2);
+    assert.equal(slot().id, 'c');
+    assert.deepEqual(c.reserve.get(1).map((m) => m.id), ['b']);
+  });
+  test('clash: a warden attack KO reports killer null; a seeker KO reports the gifter', () => {
+    const { c, kos } = mkClash();
+    c.setLit([1, 2]);
+    step(c, 30);
+    const atk = kos.filter((k) => k[3] === 'attack');
+    assert.ok(atk.length > 0, 'wardens fight');
+    assert.ok(atk.every(([, killer, victim]) => killer === null && victim === null));
+    kos.length = 0;
+    c.volley(1, 'gifter', 24, 100); // the gifter has no fighter on screen
+    step(c, 2);
+    const sk = kos.filter((k) => k[3] === 'seeker');
+    assert.ok(sk.length > 0);
+    assert.ok(sk.every(([gi, killer]) => gi === 1 && killer === 'gifter'));
+  });
+  test('clash: remove(): reserve head takes the slot, else a warden below minFighters, else gone', () => {
+    const { c, w } = mkClash();
+    w.gate.minFighters = 1;
+    w.gate.maxFightersPerCrew = 2;
+    c.setLit([1, 2]);
+    for (const id of ['a', 'b', 'c']) c.add(1, mem(id)); // a, b fight; c waits
+    const crew = () => c.fighters.filter((f) => f.gi === 1);
+    const slotA = crew().find((f) => f.id === 'a').slot;
+    c.remove('a');
+    assert.equal(crew().find((f) => f.slot === slotA).id, 'c', 'reserve head takes the slot');
+    assert.equal(c.reserve.get(1).length, 0);
+    c.remove('c'); // 2 fighters, min 1: the slot goes
+    assert.equal(crew().length, 1);
+    c.remove('b'); // last fighter, below min: becomes a warden
+    assert.equal(crew().length, 1);
+    assert.ok(crew()[0].warden && crew()[0].id === null);
+    assert.equal(c.count(1).members, 0);
   });
 }
 

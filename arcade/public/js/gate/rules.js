@@ -6,9 +6,9 @@
 //   or a one-word destination). A tap or share from someone in no crew joins
 //   the trailing crew. The last exact pick is the viewer's home gate: when it
 //   lights in a later round they are auto-joined.
-// - Taps, chat, shares, follows (and later KOs and gifts) charge the actor's
-//   crew gate. At 0 the leading gate locks, the others slam shut, and a
-//   cutscene shows the winning crew. Crews empty every round.
+// - Taps, chat, shares, follows, KOs and gifts charge the actor's crew gate.
+//   At 0 the leading gate locks, the others slam shut, and a cutscene shows
+//   the winning crew. Crews empty every round.
 // - Actions during lock and cutscene are banked on the viewer and land in the
 //   crew they join next round.
 // Everything is decided by fixed rules. Nothing here is random.
@@ -77,7 +77,7 @@ export class GateTerminal {
     this.leadGi = null;
     this.clash = new Clash({
       weights: env.weights,
-      onKo: () => {}, // KO charge is wired in with the fight
+      onKo: (gi, killerId, victimId, src) => this.onKo(gi, killerId, victimId, src),
       onAttack: (a) => this.emit('attack', a),
     });
     this.startRound();
@@ -175,6 +175,26 @@ export class GateTerminal {
     } else {
       v.banked.free += pts;
     }
+  }
+
+  // A KO from the fight. Only while a round runs (lock freezes the standings).
+  // The charge goes to the attacker's gate as reported, even if the killer has
+  // switched crews since. A warden's kill (killerId null) charges nothing.
+  // Seeker KOs go to the gift pool so giftSoftCap applies to them.
+  onKo(gi, killerId, victimId, src) {
+    if (this.phase !== 'round') return;
+    const p = this.pool.get(gi);
+    if (killerId != null && p) {
+      const pts = Number(this.g.perKO);
+      if (pts > 0 && Number.isFinite(pts)) {
+        if (src === 'seeker') p.gift += pts;
+        else p.free += pts;
+        this.emit('charge', gi, pts, 'ko');
+      }
+      const v = this.viewers.get(killerId);
+      if (v) v.kos++;
+    }
+    this.emit('ko', gi, killerId ?? null, victimId ?? null, src);
   }
 
   // ------------------------------------------------------------ viewers
