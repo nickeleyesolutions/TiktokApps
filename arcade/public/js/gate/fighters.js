@@ -2,11 +2,12 @@
 // in clash.js). Each fighter keeps a cached unitSprite, rebuilt only when its
 // look changes; name tags go above the sprite (station 2 sits right above the
 // chat zone) and only for the top 3 per crew by KOs and for fresh joiners.
+import { W } from '../util.js';
 import { TEXT } from '../textcache.js';
 import { avatarImage, pixelAvatar, unitSprite } from '../sprites.js';
 import { CLASS_COLORS } from './rules.js';
 
-export const FIGHTER_R = 20;
+export const FIGHTER_R = 20; // clash.js LAYOUT_R spaces the crew layout for this radius
 const PAD = 12; // unitSprite pads the halo around r
 const HALF = FIGHTER_R + PAD;
 const NAME_FONT = '800 14px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
@@ -114,12 +115,29 @@ export function drawFighters(ctx, clash, gates, S, time, opt = {}) {
       ctx.fillStyle = k > 0.5 ? '#5effc8' : k > 0.25 ? '#ffd34a' : '#ff4a6a';
       ctx.fillRect(x - w / 2, y + FIGHTER_R + 4, w * k, 3);
     }
-    if (!f.warden && f.name && (named.has(f) || time - st.since < FRESH)) tags.push(f, x, y, color);
+    if (f.warden || !f.name) continue;
+    // priority: top 3 by KOs first, then the freshest joiners
+    if (named.has(f)) tags.push({ f, x, y, p: Infinity });
+    else if (time - st.since < FRESH) tags.push({ f, x, y, p: st.since });
   }
-  // tags after all sprites, so a neighbour never covers a name
-  for (let i = 0; i < tags.length; i += 4) {
-    const f = tags[i];
-    TEXT.draw(ctx, short(f.name, 12), tags[i + 1], tags[i + 2] - FIGHTER_R - 11, NAME_FONT, 14, '#ffffff', 4, '#05030c');
+  // tags after all sprites, so a neighbour never covers a name; greedy by
+  // priority, a tag that would overlap one already drawn is skipped (a burst
+  // of joins shows the newest names, not a pile). x is clamped on screen.
+  tags.sort((a, b) => b.p - a.p);
+  const boxes = [];
+  for (const t of tags) {
+    const name = short(t.f.name, 12);
+    const e = TEXT.get(name, NAME_FONT, 14, '#ffffff', 4, '#05030c');
+    const half = e.w / 2;
+    const x = Math.min(W - half, Math.max(half, t.x));
+    const y = t.y - FIGHTER_R - 11;
+    const x0 = x - half + 6;
+    const x1 = x + half - 6;
+    const y0 = y - 9;
+    const y1 = y + 9;
+    if (boxes.some((b) => x0 < b[2] && x1 > b[0] && y0 < b[3] && y1 > b[1])) continue;
+    boxes.push([x0, y0, x1, y1]);
+    TEXT.draw(ctx, name, x, y, NAME_FONT, 14, '#ffffff', 4, '#05030c');
   }
 }
 

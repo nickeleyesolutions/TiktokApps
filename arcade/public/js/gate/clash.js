@@ -19,6 +19,70 @@ const BUTTON_X = 632; // buttons sit at x >= 632 from y 640
 const BUTTON_Y = 640;
 const VOLLEY_GAP = 0.04; // s between seekers of one volley
 
+// Crew layout (deterministic, computed once): each station's slots sit on a
+// hex lattice of pitch LAYOUT_GAP, nearest to the station first, so every
+// fighter sprite (radius LAYOUT_R, as FIGHTER_R in fighters.js) is apart from
+// its neighbours. Slots skip the station mouth, stay on screen, stay out of
+// the button column, keep sprite + hp bar + bob above y 860 (chat zone,
+// legend box) and leave room for a name tag under the header. Points over the
+// portal horizon or near another station are used last.
+const LAYOUT_R = 20;
+const LAYOUT_GAP = 50; // > 2 * (LAYOUT_R + 5): elite rings never touch either
+const LAYOUT_SLOTS = 24;
+const MOUTH_R = 34; // station mouth ring in view.js
+const BOB = 3;
+const HORIZON = { x: 360, y: 610, r: 168, ring: 206 }; // view.js GX, GY, HR, ring edge
+function slotFits(x, y) {
+  const r = LAYOUT_R;
+  if (x - r < 2 || x + r > 718) return false;
+  if (y - r - 24 < 300) return false; // name tag room below the header panels
+  if (x + r >= BUTTON_X && y + r + BOB >= BUTTON_Y) return false;
+  if (y + r + 9 + BOB >= 860) return false; // sprite, hp bar and bob stay above y 860
+  return true;
+}
+function candidates(st) {
+  const c = [];
+  const rowH = (LAYOUT_GAP * Math.sqrt(3)) / 2;
+  for (let j = -8; j <= 8; j++) {
+    for (let i = -8; i <= 8; i++) {
+      const dx = i * LAYOUT_GAP + (j & 1 ? LAYOUT_GAP / 2 : 0);
+      const dy = j * rowH;
+      const x = st.x + dx;
+      const y = st.y + dy;
+      const d = Math.hypot(dx, dy);
+      if (d < MOUTH_R + LAYOUT_R + 4 || !slotFits(x, y)) continue;
+      const dp = Math.hypot(x - HORIZON.x, y - HORIZON.y);
+      let s = d + (dp < HORIZON.r + LAYOUT_R ? 80 : dp < HORIZON.ring ? 25 : 0);
+      for (const o of STATIONS) if (o !== st && Math.hypot(x - o.x, y - o.y) < 120) s += 200;
+      c.push({ x, y, dx, dy, s });
+    }
+  }
+  c.sort((p, q) => p.s - q.s); // stable: ties keep lattice order
+  return c;
+}
+// Round-robin over the stations, so the crews share out the space between
+// them and no slot of one crew comes closer than LAYOUT_GAP to another crew's.
+function buildLayout() {
+  const cand = STATIONS.map(candidates);
+  const out = STATIONS.map(() => []);
+  const next = STATIONS.map(() => 0);
+  const taken = [];
+  for (let k = 0; k < LAYOUT_SLOTS; k++) {
+    for (let i = 0; i < STATIONS.length; i++) {
+      const list = cand[i];
+      while (next[i] < list.length) {
+        const p = list[next[i]++];
+        if (taken.some((t) => t.i !== i && Math.hypot(t.x - p.x, t.y - p.y) < LAYOUT_GAP)) continue;
+        taken.push({ i, x: p.x, y: p.y });
+        out[i].push({ x: p.dx, y: p.dy });
+        break;
+      }
+    }
+  }
+  return out;
+}
+export const LAYOUT = buildLayout();
+
 const finite = (v, d = 0) => (Number.isFinite(v) ? v : d);
 
 export class Clash {
@@ -263,10 +327,19 @@ export class Clash {
 
   pos(f) {
     const st = STATIONS[f.station] || STATIONS[0];
-    const r = 22 + 9 * Math.floor(f.slot / 4);
-    const a = f.slot * 2.4;
-    f.x = st.x + Math.cos(a) * r;
-    f.y = st.y + Math.sin(a) * r + 3 * Math.sin(this.time * 2 + f.slot);
+    const lay = LAYOUT[f.station] || LAYOUT[0];
+    const off = lay[f.slot];
+    if (off) {
+      f.x = st.x + off.x;
+      f.y = st.y + off.y;
+    } else {
+      // more slots than the layout holds (maxFightersPerCrew raised): an outer spiral
+      const r = 150 + 9 * Math.floor(f.slot / 4);
+      const a = f.slot * 2.4;
+      f.x = st.x + Math.cos(a) * r;
+      f.y = Math.min(st.y + Math.sin(a) * r, 860 - LAYOUT_R - 9 - BOB);
+    }
+    f.y += BOB * Math.sin(this.time * 2 + f.slot);
     if (f.y >= BUTTON_Y && f.x >= BUTTON_X) f.x = BUTTON_X - 1;
   }
 
