@@ -33,6 +33,30 @@ const clock = (t) => {
 };
 const ramp = (t, a, b) => clamp((t - a) / (b - a), 0, 1);
 const MOTE_STEPS = 6; // alpha steps for batched motes
+// Sigil star on the unit circle (radius SR = R + 118), in drawing order, and
+// for each chord k (point k to k+1) where it enters and leaves the ring band
+// (radius R + 16), as fractions of SR.
+const SIGIL_PTS = Array.from({ length: 8 }, (_, k) => {
+  const a = ((k * 3) % 7) * (TAU / 7) - Math.PI / 2;
+  return { x: Math.cos(a), y: Math.sin(a) };
+});
+const SIGIL_CUT = Array.from({ length: 7 }, (_, k) => {
+  const A = SIGIL_PTS[k];
+  const B = SIGIL_PTS[k + 1];
+  const dx = B.x - A.x;
+  const dy = B.y - A.y;
+  const rb = (R + 16) / (R + 118);
+  const a = dx * dx + dy * dy;
+  const b = 2 * (A.x * dx + A.y * dy);
+  const c = 1 - rb * rb;
+  const d = Math.sqrt(Math.max(0, b * b - 4 * a * c));
+  const t1 = (-b - d) / (2 * a);
+  const t2 = (-b + d) / (2 * a);
+  return [
+    { x: A.x + dx * t1, y: A.y + dy * t1 },
+    { x: A.x + dx * t2, y: A.y + dy * t2 },
+  ];
+});
 
 export class GateView {
   constructor(fx = null) {
@@ -55,6 +79,10 @@ export class GateView {
     this.sigRot = 0;
     this.bg = null;
     this.bgKey = '';
+    this.back = null; // cached backdrop: bg + light pillar + ring band (portal at scale 1)
+    this.backKey = '';
+    this.disc = null; // cached horizon disc: base + glow + edge vignette (no hologram)
+    this.discKey = '';
     this.portrait = null;
     this.portraitName = '';
     this.tickerX = 0;
@@ -175,7 +203,7 @@ export class GateView {
       const c = document.createElement('canvas');
       c.width = Math.round(W * S);
       c.height = Math.round(H * S);
-      const g = c.getContext('2d');
+      const g = c.getContext('2d', { alpha: false });
       g.scale(S, S);
       const sky = g.createLinearGradient(0, 0, 0, H);
       sky.addColorStop(0, '#04030f');
@@ -262,6 +290,106 @@ export class GateView {
     return { e, dur, s, empty, scale: 1 + 0.9 * up * (1 - down), warp: ramp(s, 7, 7.25) * (1 - ramp(s, 9.5, 10)), settle: down };
   }
 
+  // Sky (background()), light pillar and ring band, cached at render scale and
+  // rebuilt only when the pillar colour or alpha (quantized energy) changes.
+  backdrop(ctx, S, col, pa) {
+    const pw = Math.round(W * S);
+    const ph = Math.round(H * S);
+    const key = `${S}|${col}|${pa}`;
+    if (!this.back || this.back.width !== pw || this.back.height !== ph) {
+      this.back = document.createElement('canvas');
+      this.back.width = pw;
+      this.back.height = ph;
+      this.backKey = '';
+    }
+    if (this.backKey !== key) {
+      this.backKey = key;
+      const g = this.back.getContext('2d', { alpha: false });
+      g.setTransform(S, 0, 0, S, 0, 0);
+      g.globalAlpha = 1;
+      g.globalCompositeOperation = 'source-over';
+      this.background(g, S);
+      this.drawPillar(g, col, pa);
+      this.drawBand(g);
+    }
+    ctx.drawImage(this.back, 0, 0, W, H);
+  }
+
+  drawPillar(ctx, col, pa) {
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    const PW = R + 40;
+    const pil = ctx.createLinearGradient(GX - PW, 0, GX + PW, 0);
+    pil.addColorStop(0, rgba(col, 0));
+    pil.addColorStop(0.5, rgba(col, pa));
+    pil.addColorStop(1, rgba(col, 0));
+    ctx.fillStyle = pil;
+    ctx.fillRect(GX - PW, 120, PW * 2, GY - 120);
+    ctx.restore();
+  }
+
+  // ring body: the opaque band between the horizon and the seals
+  drawBand(ctx) {
+    ctx.save();
+    ctx.translate(GX, GY);
+    const band = ctx.createRadialGradient(0, 0, HR, 0, 0, R + 16);
+    band.addColorStop(0, '#0c1024');
+    band.addColorStop(0.35, '#2a3462');
+    band.addColorStop(0.7, '#141a38');
+    band.addColorStop(1, '#3d4a86');
+    ctx.fillStyle = band;
+    ctx.beginPath();
+    ctx.arc(0, 0, R + 16, 0, TAU);
+    ctx.arc(0, 0, HR, 0, TAU, true);
+    ctx.fill('evenodd');
+    ctx.restore();
+  }
+
+  // sigil: a slow heptagram (seven-pointed star) behind the gate. Over the
+  // cached backdrop (outer = true) the band is already drawn, so the star's
+  // chords stop at the band edge, where the band and horizon would cover them.
+  drawSigil(ctx, e1, outer) {
+    ctx.save();
+    ctx.translate(GX, GY);
+    ctx.rotate(-this.sigRot);
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.strokeStyle = rgba('#ffd34a', 0.1 + 0.12 * e1);
+    ctx.lineWidth = 1.5;
+    const SR = R + 118;
+    const P = SIGIL_PTS;
+    ctx.beginPath();
+    if (!outer) {
+      for (let k = 0; k <= 7; k++) {
+        if (k === 0) ctx.moveTo(P[k].x * SR, P[k].y * SR);
+        else ctx.lineTo(P[k].x * SR, P[k].y * SR);
+      }
+    } else {
+      // vertex k: the end of chord k-1 outside the band, the vertex, the start of chord k
+      for (let k = 0; k < 7; k++) {
+        const v = P[k];
+        const inK = SIGIL_CUT[(k + 6) % 7][1];
+        const outK = SIGIL_CUT[k][0];
+        if (k === 0) {
+          // the open star starts and ends here: no join at this tip
+          ctx.moveTo(v.x * SR, v.y * SR);
+          ctx.lineTo(outK.x * SR, outK.y * SR);
+          ctx.moveTo(inK.x * SR, inK.y * SR);
+          ctx.lineTo(v.x * SR, v.y * SR);
+        } else {
+          ctx.moveTo(inK.x * SR, inK.y * SR);
+          ctx.lineTo(v.x * SR, v.y * SR);
+          ctx.lineTo(outK.x * SR, outK.y * SR);
+        }
+      }
+    }
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, SR, 0, TAU);
+    ctx.arc(0, 0, SR + 12, 0, TAU);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   drawWorld(ctx, gt, w, time, dt, S) {
     const gw = w.gate;
     const gates = gt.gates;
@@ -282,13 +410,21 @@ export class GateView {
       if (gt.t < 10) energy += (1 - clamp(gt.t, 0, 10) / 10) * 0.6;
     } else energy = phase === 'lock' ? 1.3 : 1.5;
     const e1 = Math.min(1, energy);
-    const col = phase === 'round' ? mix(BASE, leadCol, 0.25 + 0.65 * e1) : leadCol;
-    this.background(ctx, S);
+    // colours and the cached layers step in 1/32 of the energy, so the caches rebuild rarely
+    const eq = Math.round(e1 * 32) / 32;
+    const col = phase === 'round' ? mix(BASE, leadCol, 0.25 + 0.65 * eq) : leadCol;
 
     const warp = cut ? cut.warp : 0;
     this.rot += dt * (0.06 + 0.45 * energy + warp * 5);
     this.sigRot += dt * (0.01 + 0.03 * energy);
     const sc = cut ? cut.scale : 1;
+    // light pillar behind the gate, grows with energy
+    const pa = 0.05 + 0.16 * eq + (phase !== 'round' ? 0.12 : 0);
+    // At portal scale 1 the sky, pillar and ring band come from one cached
+    // canvas (one blit); the sigil goes on top, drawn only outside the band.
+    const cached = sc === 1;
+    if (cached) this.backdrop(ctx, S, col, pa);
+    else this.background(ctx, S);
 
     ctx.save();
     if (sc !== 1) {
@@ -296,54 +432,15 @@ export class GateView {
       ctx.scale(sc, sc);
       ctx.translate(-GX, -GY);
     }
-
-    // sigil: a slow heptagram (seven-pointed star) behind the gate
-    ctx.save();
-    ctx.translate(GX, GY);
-    ctx.rotate(-this.sigRot);
-    ctx.globalCompositeOperation = 'lighter';
-    ctx.strokeStyle = rgba('#ffd34a', 0.1 + 0.12 * e1);
-    ctx.lineWidth = 1.5;
-    const SR = R + 118;
-    ctx.beginPath();
-    for (let k = 0; k <= 7; k++) {
-      const a = ((k * 3) % 7) * (TAU / 7) - Math.PI / 2;
-      if (k === 0) ctx.moveTo(Math.cos(a) * SR, Math.sin(a) * SR);
-      else ctx.lineTo(Math.cos(a) * SR, Math.sin(a) * SR);
+    this.drawSigil(ctx, e1, cached);
+    if (!cached) {
+      this.drawPillar(ctx, col, pa);
+      this.drawBand(ctx);
     }
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(0, 0, SR, 0, TAU);
-    ctx.arc(0, 0, SR + 12, 0, TAU);
-    ctx.stroke();
-    ctx.restore();
 
-    // light pillar behind the gate, grows with energy
-    ctx.save();
-    ctx.globalCompositeOperation = 'lighter';
-    const PW = R + 40;
-    const pil = ctx.createLinearGradient(GX - PW, 0, GX + PW, 0);
-    const pa = 0.05 + 0.16 * e1 + (phase !== 'round' ? 0.12 : 0);
-    pil.addColorStop(0, rgba(col, 0));
-    pil.addColorStop(0.5, rgba(col, pa));
-    pil.addColorStop(1, rgba(col, 0));
-    ctx.fillStyle = pil;
-    ctx.fillRect(GX - PW, 120, PW * 2, GY - 120);
-    ctx.restore();
-
-    // ring body
+    // ring edges
     ctx.save();
     ctx.translate(GX, GY);
-    const band = ctx.createRadialGradient(0, 0, HR, 0, 0, R + 16);
-    band.addColorStop(0, '#0c1024');
-    band.addColorStop(0.35, '#2a3462');
-    band.addColorStop(0.7, '#141a38');
-    band.addColorStop(1, '#3d4a86');
-    ctx.fillStyle = band;
-    ctx.beginPath();
-    ctx.arc(0, 0, R + 16, 0, TAU);
-    ctx.arc(0, 0, HR, 0, TAU, true);
-    ctx.fill('evenodd');
     ctx.globalCompositeOperation = 'lighter';
     ctx.strokeStyle = rgba(col, 0.4 + 0.3 * e1);
     ctx.lineWidth = 2 + e1;
@@ -435,7 +532,7 @@ export class GateView {
     }
     ctx.restore();
 
-    this.drawHorizon(ctx, gt, time, col, energy, phase);
+    this.drawHorizon(ctx, gt, time, col, energy, phase, eq, cached, S);
 
     // burst on lock
     if (this.burst > 0) {
@@ -511,32 +608,88 @@ export class GateView {
     ctx.restore();
   }
 
-  drawHorizon(ctx, gt, time, col, energy, phase) {
+  // The horizon disc without the hologram (base, glow and edge vignette) is
+  // cached for its colour and glow; ripples and swirl go on top, faded by the
+  // same vignette so the result matches drawing them under it.
+  horizonDisc(col, e2, S) {
+    const key = `${S}|${col}|${e2}`;
+    if (this.discKey === key && this.disc) return this.disc;
+    const size = 2 * Math.ceil(HR * S) + 4;
+    if (!this.disc || this.disc.width !== size) {
+      this.disc = document.createElement('canvas');
+      this.disc.width = this.disc.height = size;
+    }
+    this.discKey = key;
+    const g = this.disc.getContext('2d');
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.globalAlpha = 1;
+    g.globalCompositeOperation = 'source-over';
+    g.clearRect(0, 0, size, size);
+    g.setTransform(S, 0, 0, S, size / 2, size / 2);
     const hr = HR - 4;
-    const e1 = Math.min(1, energy);
-    ctx.save();
-    ctx.translate(GX, GY);
-    ctx.beginPath();
-    ctx.arc(0, 0, HR - 3, 0, TAU);
-    ctx.clip();
-    ctx.fillStyle = '#04050f';
-    ctx.fillRect(-HR, -HR, HR * 2, HR * 2);
-    const glow = 0.24 + 0.6 * e1 + (phase === 'round' ? 0 : 0.3);
-    // guardian hologram: in the cutscene, the lock, and faintly at full energy
-    const img = this.portrait;
-    let ha = 0;
-    if (img) ha = phase === 'cutscene' ? 0.85 : phase === 'lock' ? 0.5 : energy >= 1 ? 0.3 : 0;
-    ctx.globalCompositeOperation = 'lighter';
+    g.fillStyle = '#04050f';
+    g.beginPath();
+    g.arc(0, 0, HR - 3, 0, TAU);
+    g.fill();
+    g.globalCompositeOperation = 'lighter';
+    g.fillStyle = this.horizonGlow(g, col, e2, hr);
+    g.beginPath();
+    g.arc(0, 0, hr, 0, TAU);
+    g.fill();
+    g.globalCompositeOperation = 'source-over';
+    g.fillStyle = this.horizonVignette(g, hr);
+    g.beginPath();
+    g.arc(0, 0, hr, 0, TAU);
+    g.fill();
+    return this.disc;
+  }
+
+  horizonGlow(ctx, col, e2, hr) {
     const hz = ctx.createRadialGradient(0, -10, 0, 0, 0, hr);
-    const e2 = Math.min(1, glow) * (ha > 0 ? 0.55 : 1); // dimmer glow behind the hologram so the face reads
     hz.addColorStop(0, rgba('#ffffff', 0.9 * e2));
     hz.addColorStop(0.25, rgba(col, 0.75 * e2));
     hz.addColorStop(0.75, rgba(mix('#2440c8', col, 0.35), 0.55 * e2));
     hz.addColorStop(1, rgba('#0a0f3a', 0.4 * e2));
-    ctx.fillStyle = hz;
-    ctx.beginPath();
-    ctx.arc(0, 0, hr, 0, TAU);
-    ctx.fill();
+    return hz;
+  }
+
+  horizonVignette(ctx, hr) {
+    const vg = ctx.createRadialGradient(0, 0, hr * 0.6, 0, 0, hr);
+    vg.addColorStop(0, 'rgba(4,5,15,0)');
+    vg.addColorStop(1, 'rgba(4,5,15,0.65)');
+    return vg;
+  }
+
+  drawHorizon(ctx, gt, time, col, energy, phase, eq, cached, S) {
+    const hr = HR - 4;
+    const e1 = Math.min(1, energy);
+    const glow = 0.24 + 0.6 * eq + (phase === 'round' ? 0 : 0.3);
+    // guardian hologram: in the cutscene, the lock, and faintly at full energy
+    const img = this.portrait;
+    let ha = 0;
+    if (img) ha = phase === 'cutscene' ? 0.85 : phase === 'lock' ? 0.5 : energy >= 1 ? 0.3 : 0;
+    const fast = cached && ha === 0;
+    // the edge vignette's darkening at radius r (0 inside 0.6 hr, 0.65 at hr)
+    const vig = (r) => (fast ? 1 - 0.65 * clamp((r / hr - 0.6) / 0.4, 0, 1) : 1);
+    ctx.save();
+    ctx.translate(GX, GY);
+    if (fast) {
+      const disc = this.horizonDisc(col, Math.min(1, glow), S);
+      const ds = disc.width / S;
+      ctx.drawImage(disc, -ds / 2, -ds / 2, ds, ds);
+    } else {
+      ctx.beginPath();
+      ctx.arc(0, 0, HR - 3, 0, TAU);
+      ctx.clip();
+      ctx.fillStyle = '#04050f';
+      ctx.fillRect(-HR, -HR, HR * 2, HR * 2);
+      ctx.globalCompositeOperation = 'lighter';
+      const e2 = Math.min(1, glow) * (ha > 0 ? 0.55 : 1); // dimmer glow behind the hologram so the face reads
+      ctx.fillStyle = this.horizonGlow(ctx, col, e2, hr);
+      ctx.beginPath();
+      ctx.arc(0, 0, hr, 0, TAU);
+      ctx.fill();
+    }
     if (ha > 0) {
       const a = ha * (0.88 + 0.12 * Math.sin(time * 13) * Math.sin(time * 3.1));
       const iw = HR * 2.2;
@@ -565,30 +718,29 @@ export class GateView {
     ctx.lineWidth = 2.2;
     for (let k = 0; k < 6; k++) {
       const rr = (time * rs + k * (hr / 6)) % hr;
-      ctx.strokeStyle = rgba('#dff6ff', ra * (ha > 0 ? 0.22 : 0.35) * (1 - rr / hr));
+      ctx.strokeStyle = rgba('#dff6ff', ra * (ha > 0 ? 0.22 : 0.35) * (1 - rr / hr) * vig(rr));
       ctx.beginPath();
       ctx.ellipse(0, Math.sin(time * 2 + k) * 3, rr, rr * (0.92 + 0.08 * Math.sin(time * 3 + k)), 0, 0, TAU);
       ctx.stroke();
     }
     // swirl
-    ctx.strokeStyle = rgba(col, ra * 0.45);
     ctx.lineWidth = 3;
     const sw = 1 + energy;
     for (let k = 0; k < 3; k++) {
       const a0 = time * (1.4 - k * 0.3) * sw + k * 2;
+      ctx.strokeStyle = rgba(col, ra * 0.45 * vig(hr * (0.35 + k * 0.2)));
       ctx.beginPath();
       ctx.arc(0, 0, hr * (0.35 + k * 0.2), a0, a0 + 1.6);
       ctx.stroke();
     }
-    // edge vignette so the image sits inside the ring
-    ctx.globalCompositeOperation = 'source-over';
-    const vg = ctx.createRadialGradient(0, 0, hr * 0.6, 0, 0, hr);
-    vg.addColorStop(0, 'rgba(4,5,15,0)');
-    vg.addColorStop(1, 'rgba(4,5,15,0.65)');
-    ctx.fillStyle = vg;
-    ctx.beginPath();
-    ctx.arc(0, 0, hr, 0, TAU);
-    ctx.fill();
+    // edge vignette so the image sits inside the ring (in the cached disc on the fast path)
+    if (!fast) {
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.fillStyle = this.horizonVignette(ctx, hr);
+      ctx.beginPath();
+      ctx.arc(0, 0, hr, 0, TAU);
+      ctx.fill();
+    }
     ctx.restore();
   }
 
