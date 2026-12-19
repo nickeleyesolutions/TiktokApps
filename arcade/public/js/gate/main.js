@@ -98,17 +98,26 @@ let slamN = 0; // slams in this lock, staggers the impacts
 // "{name}, your gate is lit." waits for the round line to finish (frame-driven,
 // so nothing is left over after a hot reload); the highest class wins the slot.
 let homeCall = null;
+// The constructor's first round is a placeholder until boot() has tried the
+// hot-reload restore: its voice line, chime and visuals wait (bootRound), so a
+// mid-round restore never announces gates it then replaces.
+let booted = false;
+let bootRound = null;
+function onRound(lit, announce) {
+  view.round(lit);
+  proj.clear();
+  if (!announce) return;
+  say(openLine(lit), 3);
+  // the lit-trio chime: one rising tone per lit gate
+  if (sound()) lit.forEach((gi, k) => sfx.tone(523 * Math.pow(2, (k * 4) / 12), 523 * Math.pow(2, (k * 4) / 12), 0.32, 'triangle', 0.07, k * 0.14));
+}
 const gt = new GateTerminal({
   weights: () => weights,
   now: () => new Date(),
   on: {
     round: (lit) => {
-      view.round(lit);
-      proj.clear();
-      homeCall = null;
-      say(openLine(lit), 3);
-      // the lit-trio chime: one rising tone per lit gate
-      if (sound()) lit.forEach((gi, k) => sfx.tone(523 * Math.pow(2, (k * 4) / 12), 523 * Math.pow(2, (k * 4) / 12), 0.32, 'triangle', 0.07, k * 0.14));
+      if (booted) onRound(lit, true);
+      else bootRound = lit.slice();
     },
     homeLit: (v) => {
       const cls = (v && v.cls) | 0;
@@ -524,16 +533,33 @@ function perfSummary() {
 
 async function boot() {
   applyWeights(weights);
+  let midRound = false;
   try {
     const raw = localStorage.getItem(SNAP);
     if (raw) {
       localStorage.removeItem(SNAP);
       const snap = JSON.parse(raw);
-      if (Date.now() - snap.t < 60000) gt.restore(snap.state);
+      if (Date.now() - snap.t < 60000) {
+        bootRound = null;
+        gt.restore(snap.state);
+        // no round event from restore: the snapshot's round goes on
+        midRound = !bootRound;
+      }
     }
   } catch {
     /* no snapshot */
   }
+  booted = true;
+  if (bootRound) {
+    // fresh page, or a restore that started a new round: announce the gates that are lit now
+    onRound(gt.lit.slice(), true);
+  } else if (midRound) {
+    // the restored round continues: sync the visuals, no announcement, and no
+    // "takes the lead" line for the first leader the page sees again
+    onRound(gt.lit.slice(), false);
+    leadSaidAt = gt.time;
+  }
+  bootRound = null;
   if (document.fonts && document.fonts.load) {
     await Promise.race([Promise.all([document.fonts.load('900 20px Orbitron'), document.fonts.load('700 20px Orbitron')]).catch(() => {}), new Promise((r) => setTimeout(r, 2500))]);
   }
