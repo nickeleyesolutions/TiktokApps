@@ -37,6 +37,11 @@ function cut(text) {
   return (sp > 40 ? head.slice(0, sp) : t.slice(0, MAX_LEN)).replace(/[\s,;:]+$/, '');
 }
 
+// Helper names are viewer handles: one with a word the show never posts is left
+// out ("bet" only as its own word, so "Bettina" and "alphabet" stay).
+const BANNED_NAME = /jackpot|raffle|lottery|ticket|payment|donat|(^|[^a-z])bet([^a-z]|$)/i;
+export const postableName = (n) => typeof n === 'string' && n.trim() !== '' && !BANNED_NAME.test(n);
+
 // "3, 7 and 11" / "3, 7 or 11"
 const joinList = (a, last) => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} ${last} ${a[a.length - 1]}`);
 
@@ -51,13 +56,16 @@ export function buildGateMessages(s, w) {
   const g = (w && w.gate) || {};
   const lit = Array.isArray(s.lit) ? s.lit.filter((l) => l && l.gate) : [];
   const last = s.last;
-  // a fresh result: the round that just ended, or the cutscene playing now
-  if (last && last.gate && (last.round === s.round - 1 || s.phase === 'cutscene')) {
-    const helpers = (Array.isArray(last.helpers) ? last.helpers : []).filter(Boolean).slice(0, 3);
+  // a fresh result: from the lock until 30 s into the next round
+  const roundS = Number(g.roundSeconds) > 0 ? Number(g.roundSeconds) : 90;
+  const fresh = s.phase === 'lock' || s.phase === 'cutscene' || (s.phase === 'round' && last && last.round === s.round - 1 && roundS - s.t <= 30);
+  if (last && last.gate && fresh) {
+    const helpers = (Array.isArray(last.helpers) ? last.helpers : []).filter(postableName).slice(0, 3);
     const dest = String(last.dest || '').toUpperCase();
     add(`Round ${last.round}: Gate ${last.gate}${dest ? ` (${dest})` : ''} wins and warps to ${last.era || 'a new era'}.${helpers.length ? ` Top helpers: ${helpers.join(', ')}.` : ''}`, 3, `result:${last.round}`);
   }
-  if (s.phase === 'round' && lit.length) {
+  // the lit line only while there is time to act on it
+  if (s.phase === 'round' && lit.length && s.t > 20) {
     const nums = lit.map((l) => l.gate);
     add(`Gates ${joinList(nums, 'and')} are lit (${s.t}s left). Type ${joinList(nums, 'or')} to join a crew. A tap joins the crew that is behind.`, 2, `lit:${nums.join(',')}`);
   }

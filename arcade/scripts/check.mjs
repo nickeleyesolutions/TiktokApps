@@ -1132,17 +1132,40 @@ console.log('chat bot wording');
         assert.ok(!/\b(bet|jackpot|raffle|lottery|ticket|payment|donate)\b/i.test(m.text), m.text);
         assert.ok(!/gift[^.]*\bto win\b/i.test(m.text), m.text);
       }
-      assert.ok(msgs.filter((m) => /gift|coin/i.test(m.text)).length <= 1);
+      assert.equal(msgs.filter((m) => /gift|coin/i.test(m.text)).length, 1, 'exactly one gift line');
     }
+    // helper names with a banned word are never posted; "bet" only as a separate token
+    const bad = { ...s, phase: 'lock', round: 11, last: { ...s.last, helpers: ['JackpotJoe', 'Bettina', 'Free Bet', 'alphabet', 'TicketKing', 'bet_king', 'xRAFFLEx', 'lotteryfan', 'PaymentPal', 'donatello'] } };
+    const res = buildGateMessages(bad, w).find((m) => m.prio === 3);
+    assert.ok(res && res.text.includes('Top helpers: Bettina, alphabet.'), JSON.stringify(res));
+    assert.ok(!/jackpot|raffle|lottery|ticket|payment|donat|(^|[^a-z])bet([^a-z]|$)/i.test(res.text), res.text);
     // the new round lines (interface of Task 9)
     const cut = buildGateMessages(s, w);
     const win = cut.find((m) => m.prio === 3);
     assert.ok(win && win.text.startsWith(`Round 11: Gate 3 (${long.name.toUpperCase()}) wins`), JSON.stringify(cut));
     const rnd = buildGateMessages({ ...s, phase: 'round', last: { ...s.last, round: 5 } }, w);
     assert.ok(!rnd.some((m) => m.prio === 3), 'an old result is not announced again');
-    const lit = rnd.find((m) => m.prio === 2);
-    assert.ok(lit && lit.text.startsWith('Gates 3, 7 and 11 are lit (9s left).'), JSON.stringify(rnd));
+    const rnd60 = buildGateMessages({ ...s, phase: 'round', t: 60, last: { ...s.last, round: 5 } }, w);
+    const lit = rnd60.find((m) => m.prio === 2);
+    assert.ok(lit && lit.text.startsWith('Gates 3, 7 and 11 are lit (60s left).'), JSON.stringify(rnd60));
     assert.ok(!rnd.some((m) => / $/.test(m.text)));
+  });
+  test('chat bot: the lit line only while more than 20 s are left', () => {
+    const at = (t) => buildGateMessages({ ...s, phase: 'round', t, last: { ...s.last, round: 5 } }, w).some((m) => m.prio === 2);
+    assert.equal(at(21), true);
+    assert.equal(at(20), false);
+    assert.equal(at(1), false);
+  });
+  test('chat bot: the result line from the lock until 30 s into the next round', () => {
+    const R = w.gate.roundSeconds;
+    const has = (st) => buildGateMessages({ ...s, ...st }, w).some((m) => m.prio === 3);
+    assert.equal(has({ phase: 'round', round: 11, t: 2 }), false, 'its own round still running');
+    assert.equal(has({ phase: 'lock', round: 11, t: 3 }), true);
+    assert.equal(has({ phase: 'cutscene', round: 11, t: 9 }), true);
+    assert.equal(has({ phase: 'round', round: 12, t: R }), true);
+    assert.equal(has({ phase: 'round', round: 12, t: R - 30 }), true);
+    assert.equal(has({ phase: 'round', round: 12, t: R - 31 }), false);
+    assert.equal(has({ phase: 'round', round: 13, t: R }), false);
   });
   await (async () => {
     // the round line's countdown must not make it a new message every 45 s
@@ -1154,9 +1177,9 @@ console.log('chat bot wording');
     const first = bot.pick(at(60), w);
     assert.equal(first.prio, 2, JSON.stringify(first));
     await bot.send(first.text, first.key);
-    const again = bot.pick(at(15), w);
+    const again = bot.pick(at(30), w);
     assert.equal(posted.length, 1);
-    assert.notEqual(buildGateMessages(at(15), w).find((m) => m.prio === 2).text, first.text, 'the texts differ only by the countdown');
+    assert.notEqual(buildGateMessages(at(30), w).find((m) => m.prio === 2).text, first.text, 'the texts differ only by the countdown');
     test('chat bot: a round line with a new countdown counts as a repeat; prio 1 lines get a turn', () => {
       assert.equal(again.prio, 1, JSON.stringify(again));
       assert.ok(!again.text.startsWith('Gates '), again.text);
