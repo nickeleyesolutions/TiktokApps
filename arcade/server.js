@@ -96,7 +96,7 @@ app.get('/api/health', (_req, res) =>
     bridge: bridge.state,
     recording: recorder.active,
     broadcast: broadcaster ? { status: broadcaster.state.status, fps: broadcaster.state.fps, bitrate: broadcaster.state.bitrate, speed: broadcaster.state.speed, res: broadcaster.state.res } : 'disabled',
-    stage: lastStatus ? { fps: lastStatus.fps, res: lastStatus.res, cpuMs: lastStatus.perf && lastStatus.perf.total, quality: lastStatus.quality, round: lastStatus.round, dimension: lastStatus.dimension } : null,
+    stage: lastStatus ? { fps: lastStatus.fps, res: lastStatus.res, cpuMs: lastStatus.perf && lastStatus.perf.total, quality: lastStatus.quality, round: lastStatus.round, dimension: lastStatus.dimension, seenSecondsAgo: Math.round((Date.now() - lastStatusAt) / 1000) } : null,
     gate: lastGate ? { fps: lastGate.fps, res: lastGate.res, cpuMs: lastGate.perf && lastGate.perf.total, phase: lastGate.phase, line: lastGate.line, strength: lastGate.strength, seenSecondsAgo: Math.round((Date.now() - lastGateAt) / 1000) } : null,
   })
 );
@@ -106,6 +106,7 @@ const io = new Server(server, { serveClient: true });
 
 // ---------------------------------------------------------------- event bus
 let lastStatus = null; // arena stage (/)
+let lastStatusAt = 0;
 let lastGate = null; // gate terminal stage (/gate)
 let lastGateAt = 0;
 // The status the chat bot talks about: the gate page while one is open, else the arena.
@@ -353,6 +354,7 @@ io.on('connection', (socket) => {
         return;
       }
       lastStatus = s;
+      lastStatusAt = Date.now();
       io.to('director').emit('status', s);
     });
     socket.on('hall:add', (entry) => {
