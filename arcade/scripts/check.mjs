@@ -495,6 +495,121 @@ console.log('gate terminal');
     assert.equal(gt.viewers.get('h').crew, next);
     assert.ok(log.some(([k, v]) => k === 'homeLit' && v.id === 'h'));
   });
+  const nextRound = (gt) => {
+    const r = gt.round;
+    for (let i = 0; i < 20 * 200 && gt.round === r; i++) gt.update(0.05);
+  };
+  test('gate: home auto-join only for viewers who acted in the round that ended or the one before', () => {
+    const { gt, log } = mk();
+    // rotation: round 1 lights 1-3, round 2 4-6, round 3 7-9, round 4 10-12
+    gt.handle(chat('old', '10')); // acts in round 1 only
+    gt.handle(chat('two', '10')); // acts in rounds 1 and 2
+    gt.handle(chat('recent', '10')); // acts in rounds 1 and 3
+    nextRound(gt);
+    gt.handle(chat('two', 'hello'));
+    nextRound(gt);
+    gt.handle(chat('recent', 'still here'));
+    nextRound(gt);
+    assert.equal(gt.round, 4);
+    assert.ok(gt.lit.includes(9));
+    assert.equal(gt.viewers.get('old').crew, null, 'acted 3 rounds ago: not auto-joined');
+    assert.equal(gt.viewers.get('two').crew, 9, 'acted 2 rounds ago (the round before the one that ended): auto-joined');
+    assert.equal(gt.viewers.get('recent').crew, 9, 'acted last round: auto-joined');
+    assert.ok(!log.some(([k, v]) => k === 'homeLit' && v.id === 'old'));
+    assert.equal(gt.viewers.get('old').home, 9, 'the home gate is still remembered');
+  });
+  test('gate: absent home viewers do not keep a newcomer off screen', () => {
+    const { gt } = mk();
+    for (let i = 0; i < 300; i++) gt.handle(chat('g' + i, String((i % 13) + 1)));
+    for (let r = 0; r < 4; r++) nextRound(gt);
+    assert.equal(gt.round, 5);
+    for (const gi of gt.lit) assert.equal(gt.members(gi), 0, 'nobody absent is auto-joined');
+    gt.handle(chat('NEW', String(gt.lit[0] + 1)));
+    assert.ok(gt.clash.fighters.some((f) => f.id === 'NEW'), 'the newcomer is on screen at once');
+  });
+  test('gate: snapshot keeps the last-action round; a missing value restores as not recent', () => {
+    const A = mk(), B = mk(), C = mk();
+    const next = A.gt.pointer % 13; // first gate of the next trio
+    A.gt.handle(chat('h', String(next + 1)));
+    const s = JSON.parse(JSON.stringify(A.gt.serialize()));
+    const row = s.viewers.find((r) => r.id === 'h');
+    assert.equal(row.lastRound, A.gt.round);
+    const s2 = JSON.parse(JSON.stringify(s));
+    for (const r of s2.viewers) delete r.lastRound;
+    B.gt.restore(s);
+    C.gt.restore(s2);
+    nextRound(B.gt);
+    nextRound(C.gt);
+    assert.equal(B.gt.viewers.get('h').crew, next);
+    assert.equal(C.gt.viewers.get('h').crew, null);
+  });
+  test('gate: snapshot keeps active and gift-holding viewers, not just the newest 500', () => {
+    const { gt, w } = mk();
+    gt.handle(chat('early', '13')); // first seen first
+    gt.handle(chat('whale', '13'));
+    run(gt, w.gate.roundSeconds + 0.1); // lock
+    gt.handle(gift('early', 100)); // banked, then never active again
+    gt.handle(gift('whale', 29999));
+    for (let i = 0; i < 600; i++) gt.handle(chat('v' + i, '13')); // home picks: nothing banked
+    gt.handle(chat('whale', 'still here')); // the whale is the most recently active
+    const B = mk().gt;
+    B.restore(JSON.parse(JSON.stringify(gt.serialize())));
+    for (const id of ['whale', 'early']) {
+      const a = gt.viewers.get(id), b = B.viewers.get(id);
+      assert.ok(b, id + ' kept');
+      assert.equal(b.coins, a.coins);
+      assert.equal(b.cls, a.cls);
+      assert.deepEqual(b.banked, a.banked);
+    }
+    assert.ok(B.viewers.has('v599') && !B.viewers.has('v0'), 'the rest are the 500 most recently active');
+    const ids = [...B.viewers.keys()];
+    assert.ok(ids.indexOf('early') < ids.indexOf('whale') && ids.indexOf('whale') < ids.indexOf('v599'), 'restore order is first-seen order');
+  });
+  test('gate: litCount is clamped to the 3 stations', () => {
+    const { gt } = mk({ litCount: 5 });
+    assert.equal(gt.lit.length, 3);
+    gt.command({ type: 'gate:light', gates: [1, 2, 3, 4, 5] });
+    assert.equal(gt.nextLit.length, 3);
+    gt.command({ type: 'gate:end' });
+    nextRound(gt);
+    assert.deepEqual(gt.lit, [0, 1, 2]);
+    nextRound(gt);
+    assert.equal(gt.lit.length, 3);
+    const s = gt.serialize();
+    s.lit = [3, 4, 5, 6, 7];
+    const B = mk({ litCount: 5 }).gt;
+    B.restore(s);
+    assert.ok(B.lit.length <= 3);
+  });
+  test('gate: a tap during lock/cutscene emits banked (cosmetic warp boost)', () => {
+    const { gt, w, log } = mk();
+    run(gt, w.gate.roundSeconds + 0.1); // lock
+    gt.handle(like('b', 4));
+    const e = log.find(([k]) => k === 'banked');
+    assert.ok(e, JSON.stringify(log.slice(-3)));
+    assert.equal(e[1].id, 'b');
+    assert.ok(Math.abs(e[2] - 4 * w.gate.perTap) < 1e-9);
+    assert.equal(e[3], 'tap');
+  });
+  test('gate: lock and slam carry a fighter snapshot taken before the clash clears', () => {
+    const { gt, log } = mk({ perKO: 0 });
+    const [a] = gt.lit;
+    gt.handle(chat('win', String(a + 1)));
+    gt.handle(like('win', 10));
+    const before = gt.clash.fighters;
+    gt.command({ type: 'gate:end' });
+    assert.equal(gt.clash.fighters.length, 0, 'the clash is cleared at the bell');
+    const lock = log.find(([k]) => k === 'lock');
+    const roster = lock[3];
+    assert.ok(Array.isArray(roster) && roster !== before && roster !== gt.clash.fighters, 'a separate array');
+    assert.ok(roster.some((f) => f.gi === a && f.id === 'win'), 'the winner\'s fighters are in it');
+    const slams = log.filter(([k]) => k === 'slam');
+    assert.equal(slams.length, 2);
+    for (const [, gi, r] of slams) {
+      assert.equal(r, roster);
+      assert.ok(r.some((f) => f.gi === gi), 'losers burst from the snapshot');
+    }
+  });
   test('gate: taps and shares during lock/cutscene are banked and land in the next crew', () => {
     const { gt, w } = mk();
     run(gt, w.gate.roundSeconds + 0.1); // lock
@@ -559,13 +674,21 @@ console.log('gate terminal');
     assert.ok(log.some(([k, v, , , , up]) => k === 'gift' && v.id === 'n' && up === true));
   });
   test('gate: helper ranking ignores coins', () => {
-    const { gt } = mk();
+    const { gt, log } = mk();
     const a = gt.lit[0];
     gt.handle(chat('rich', String(a + 1)));
-    gt.handle(gift('rich', 10000));
     gt.handle(chat('tapper', String(a + 1)));
     gt.handle(like('tapper', 1));
+    gt.handle(gift('rich', 29999, 3));
+    run(gt, 2); // the seekers land and KO fighters
+    const seekerKos = log.filter(([n, , killer, , src]) => n === 'ko' && killer === 'rich' && src === 'seeker').length;
+    const attackKos = log.filter(([n, , killer, , src]) => n === 'ko' && killer === 'rich' && src === 'attack').length;
+    assert.ok(seekerKos > 0, 'the gift seekers KO someone');
+    assert.equal(attackKos, 0, 'in 2 s only the seekers land KOs (deterministic)');
+    assert.equal(gt.viewers.get('rich').kos, 0, 'seeker KOs do not count as the gifter\'s KOs');
     assert.equal(gt.helpers(a)[0].id, 'tapper');
+    gt.command({ type: 'gate:end' });
+    assert.equal(gt.last.helpers[0].name, 'tapper');
   });
   test('gate: gifts, taps and shares during lock/cutscene are banked and land in the next crew', () => {
     const { gt, w } = mk();
@@ -739,7 +862,7 @@ console.log('gate terminal');
     assert.equal(gt.pool.get(a).free, w.gate.perKO);
     gt.onKo(a, 'k', null, 'seeker');
     assert.equal(gt.pool.get(a).gift, w.gate.perKO);
-    assert.equal(gt.viewers.get('k').kos, 2);
+    assert.equal(gt.viewers.get('k').kos, 1, 'only the attack KO counts for the helper ranking');
   });
   test('gate: a warden KO adds no charge; KOs in lock add nothing; a KO emits ko', () => {
     const { gt, w, log } = mk();
@@ -812,6 +935,53 @@ console.log('gate terminal');
     const ms = (performance.now() - t0) / 1800;
     console.log(`      gate update avg ${ms.toFixed(3)} ms`);
     assert.ok(ms < 1, 'rules + sim under 1 ms per frame');
+  });
+  test('gate: clash soak keeps projectiles <= maxActive and particles <= fx.max', () => {
+    // the page's adapter (main.js): attacks become bolts and seekers, hits and KOs burst into particles
+    const w = clone(DEFAULT_WEIGHTS);
+    const fxs = new FX();
+    const proj = new Projectiles();
+    proj.maxActive = Math.max(50, Number(w.seekers.maxActive) || 700);
+    const pos = new Map();
+    let gt = null;
+    const adapter = {
+      targetInfo: (key) => {
+        const f = pos.get(key);
+        return f ? { x: f.x, y: f.y, r: 16, alive: true } : { x: 0, y: 0, r: 16, alive: false };
+      },
+      retarget: () => null,
+      onProjectileHit: (o) => fxs.burst(o.x, o.y, o.color, 6, 170, 3, 0.3),
+    };
+    let peakP = 0, peakF = 0, spawned = 0;
+    gt = new GateTerminal({
+      weights: () => w,
+      now: () => new Date(2026, 11, 19, 15, 0, 0),
+      on: {
+        attack: (a) => {
+          spawned++;
+          if (a.source === 'seeker') proj.seeker(a.fx, a.fy, -Math.PI / 2, a.toKey, a.dmg, null, '#ffffff', { delay: 0, launch: 260, speed: 900, turn: 7, ignition: 0.12 });
+          else proj.bolt(a.fx, a.fy, a.tx, a.ty, a.toKey, a.dmg, null, '#ffffff', 900);
+        },
+        ko: () => {
+          for (let k = 0; k < 4; k++) fxs.explosion(360, 600, '#ffffff', 0.6);
+        },
+      },
+    });
+    for (const gi of gt.lit) for (let i = 0; i < 40; i++) gt.handle(chat(`s${gi}_${i}`, String(gi + 1)));
+    for (let s = 0; s < 60 * 20; s++) {
+      if (s % 20 === 0) for (const gi of gt.lit) gt.handle(gift(`s${gi}_0`, 29999, 3)); // 48 seekers per crew every 1/3 s
+      gt.update(1 / 60);
+      pos.clear();
+      for (const f of gt.clash.fighters) pos.set(f.key, f);
+      proj.update(1 / 60, adapter, fxs, true);
+      fxs.update(1 / 60);
+      peakP = Math.max(peakP, proj.list.length);
+      peakF = Math.max(peakF, fxs.p.length);
+      assert.ok(proj.list.length <= proj.maxActive, `projectiles ${proj.list.length} > ${proj.maxActive}`);
+      assert.ok(fxs.p.length <= fxs.max, `particles ${fxs.p.length} > ${fxs.max}`);
+    }
+    console.log(`      soak: ${spawned} attacks, peak projectiles ${peakP}/${proj.maxActive}, peak particles ${peakF}/${fxs.max}`);
+    assert.ok(spawned > proj.maxActive, 'the soak asks for more attacks than the pool holds');
   });
 
   const { Clash } = await import('../public/js/gate/clash.js');

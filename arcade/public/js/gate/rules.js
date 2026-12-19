@@ -5,7 +5,8 @@
 // - Viewers join a lit gate's crew with an exact pick in chat (1-13, "gate N",
 //   or a one-word destination). A tap or share from someone in no crew joins
 //   the trailing crew. The last exact pick is the viewer's home gate: when it
-//   lights in a later round they are auto-joined.
+//   lights in a later round they are auto-joined, if they did something in the
+//   round that just ended or the one before it (absent viewers are not).
 // - Taps, chat, shares, follows, KOs and gifts charge the actor's crew gate.
 //   At 0 the leading gate locks, the others slam shut, and a cutscene shows
 //   the winning crew. Crews empty every round.
@@ -13,7 +14,7 @@
 //   crew they join next round.
 // Everything is decided by fixed rules. Nothing here is random.
 import { cleanName } from '../util.js';
-import { Clash } from './clash.js';
+import { Clash, STATIONS } from './clash.js';
 
 export const CLASS_NAMES = ['PILGRIM', 'VOYAGER', 'FIRST CLASS', 'ARCHANGEL', 'ARK COMMANDER'];
 export const CLASS_COLORS = ['#a9d8ff', '#5effc8', '#ffd34a', '#ff8be0', '#ffffff'];
@@ -167,6 +168,7 @@ export class GateTerminal {
   }
 
   // Free-action points: into the viewer's crew gate during a round, else banked.
+  // 'banked' lets the page react (taps in lock and cutscene speed up the warp, cosmetic).
   addFree(v, pts, src) {
     if (!(pts > 0)) return;
     if (this.phase === 'round' && v.crew != null && this.pool.has(v.crew)) {
@@ -174,13 +176,20 @@ export class GateTerminal {
       this.emit('charge', v.crew, pts, src);
     } else {
       v.banked.free += pts;
+      this.emit('banked', v, pts, src);
     }
+  }
+
+  // Gates lit per round: litCount, at most one per station (3) and per gate.
+  litK() {
+    return Math.max(1, Math.min(this.gates.length, STATIONS.length, Math.round(this.g.litCount) || 3));
   }
 
   // A KO from the fight. Only while a round runs (lock freezes the standings).
   // The charge goes to the attacker's gate as reported, even if the killer has
   // switched crews since. A warden's kill (killerId null) charges nothing.
-  // Seeker KOs go to the gift pool so giftSoftCap applies to them.
+  // Seeker KOs go to the gift pool so giftSoftCap applies to them. Only attack
+  // KOs count on the killer (helper ranking, name tags), so coins never rank.
   onKo(gi, killerId, victimId, src) {
     if (this.phase !== 'round') return;
     const p = this.pool.get(gi);
@@ -192,7 +201,7 @@ export class GateTerminal {
         this.emit('charge', gi, pts, 'ko');
       }
       const v = this.viewers.get(killerId);
-      if (v) v.kos++;
+      if (v && src === 'attack') v.kos++;
     }
     this.emit('ko', gi, killerId ?? null, victimId ?? null, src);
   }
@@ -208,8 +217,14 @@ export class GateTerminal {
     } else if (user.avatar && !v.avatar) {
       v.avatar = user.avatar;
     }
-    v.act = ++this.tick;
+    this.touch(v);
     return v;
+  }
+
+  // Activity: act orders pruning and the snapshot, lastRound gates the home auto-join.
+  touch(v) {
+    v.act = ++this.tick;
+    v.lastRound = this.round;
   }
 
   newViewer(id, name, avatar) {
@@ -230,6 +245,7 @@ export class GateTerminal {
       followed: false,
       seq: ++this.seq,
       act: 0,
+      lastRound: -1e9, // round of the last action; finite for JSON, far past = not recent
     };
   }
 
@@ -349,7 +365,7 @@ export class GateTerminal {
     }
     const v = this.viewers.get(e.user.id);
     if (!v) return;
-    v.act = ++this.tick;
+    this.touch(v);
     if (v.crew == null || this.phase !== 'round') return;
     if (this.time - v.lastChatAt < g.chatCooldown) return;
     v.lastChatAt = this.time;
@@ -468,7 +484,7 @@ export class GateTerminal {
   // skipping the current trio and the chosen gates.
   setNextLit(list) {
     const N = this.gates.length;
-    const k = Math.max(1, Math.min(N, Math.round(this.g.litCount) || 3));
+    const k = this.litK();
     const chosen = [];
     for (const x of Array.isArray(list) ? list : []) {
       const n = Number(x);
@@ -523,18 +539,28 @@ export class GateTerminal {
   }
 
   // ------------------------------------------------------------ snapshot
+  // Rows: the 500 most recently active viewers, every viewer holding gift value
+  // (badge coins or banked charge; the 2000 most recently active of them), and
+  // every crew member. Restore order is first-seen order (seq).
   serialize() {
-    const rows = [...this.viewers.values()].sort((a, b) => b.seq - a.seq).slice(0, 500);
+    const byAct = [...this.viewers.values()].sort((a, b) => b.act - a.act);
+    const rows = byAct.slice(0, 500);
     const have = new Set(rows.map((v) => v.id));
-    for (const crew of this.crews.values()) {
-      for (const id of crew.keys()) {
-        const v = this.viewers.get(id);
-        if (v && !have.has(id)) {
-          have.add(id);
-          rows.push(v);
-        }
+    const add = (v) => {
+      if (v && !have.has(v.id)) {
+        have.add(v.id);
+        rows.push(v);
+      }
+    };
+    let held = 0;
+    for (const v of byAct) {
+      if (held >= 2000) break;
+      if (v.coins > 0 || v.banked.free > 0 || v.banked.gift > 0) {
+        held++;
+        add(v);
       }
     }
+    for (const crew of this.crews.values()) for (const id of crew.keys()) add(this.viewers.get(id));
     return {
       v: 2,
       round: this.round,
@@ -550,7 +576,7 @@ export class GateTerminal {
         .map((v) => ({
           id: v.id, name: v.name, avatar: v.avatar, coins: v.coins, cls: v.cls, home: v.home, crew: v.crew,
           banked: { free: v.banked.free, gift: v.banked.gift }, taps: v.taps, chats: v.chats, kos: v.kos,
-          shares: v.shares, lastChatAt: v.lastChatAt, followed: v.followed, seq: v.seq, act: v.act,
+          shares: v.shares, lastChatAt: v.lastChatAt, followed: v.followed, seq: v.seq, act: v.act, lastRound: v.lastRound,
         })),
       crews: [...this.crews].map(([gi, c]) => [gi, [...c.keys()].sort((a, b) => ((this.viewers.get(a) || {}).seq || 0) - ((this.viewers.get(b) || {}).seq || 0))]),
       last: this.last ? JSON.parse(JSON.stringify(this.last)) : null,
@@ -620,12 +646,14 @@ export class GateTerminal {
       v.followed = !!r.followed;
       v.seq = num(r.seq, v.seq);
       v.act = num(r.act);
+      v.lastRound = num(r.lastRound, -1e9); // missing (older snapshot): not recent
       this.seq = Math.max(this.seq, v.seq);
       this.tick = Math.max(this.tick, v.act);
       this.viewers.set(v.id, v);
     }
-    this.lit = (Array.isArray(s.lit) ? s.lit : []).filter((x) => gate(x) != null);
-    const nl = Array.isArray(s.nextLit) ? s.nextLit.filter((x) => gate(x) != null) : [];
+    const gateList = (a) => (Array.isArray(a) ? a : []).filter((x, i, all) => gate(x) != null && all.indexOf(x) === i).slice(0, this.litK());
+    this.lit = gateList(s.lit);
+    const nl = gateList(s.nextLit);
     this.nextLit = nl.length ? nl : null;
     this.last = s.last && typeof s.last === 'object' ? s.last : null;
     if (s.phase !== 'round' || !this.lit.length) {
@@ -698,11 +726,12 @@ export class GateTerminal {
     }
   }
 
-  // Light the next gates, empty the crews, auto-join viewers whose home gate is lit.
+  // Light the next gates, empty the crews, auto-join viewers whose home gate is
+  // lit and who did something in the round that just ended or the one before.
   startRound() {
     const g = this.g;
     const N = this.gates.length;
-    const k = Math.max(1, Math.min(N, Math.round(g.litCount) || 3));
+    const k = this.litK();
     if (this.nextLit) {
       this.lit = this.nextLit.slice();
       // move the rotation past the host's trio so the next automatic trio shares no gate with it
@@ -734,7 +763,7 @@ export class GateTerminal {
     this.clash.setLit(this.lit);
     this.emit('round', this.lit.slice());
     for (const v of this.viewers.values()) {
-      if (v.home == null || !this.crews.has(v.home)) continue;
+      if (v.home == null || !this.crews.has(v.home) || !(v.lastRound >= this.round - 2)) continue;
       this.join(v, v.home, 'home');
       this.emit('homeLit', v, v.home);
     }
@@ -757,10 +786,12 @@ export class GateTerminal {
       empty: crew.size === 0,
     };
     this.ascended += crew.size;
+    // the page draws the winners through the lock and bursts the losers from this copy
+    const roster = this.clash.fighters.slice();
     this.clash.clear();
     this.phase = 'lock';
     this.t = this.g.lockSeconds;
-    this.emit('lock', winner, losers);
-    for (const gi of losers) this.emit('slam', gi);
+    this.emit('lock', winner, losers, roster);
+    for (const gi of losers) this.emit('slam', gi, roster);
   }
 }
