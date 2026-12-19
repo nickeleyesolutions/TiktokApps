@@ -183,6 +183,7 @@ export const DEFAULT_WEIGHTS = {
     respawnSeconds: 3,
     helperWeights: { taps: 1, chats: 3, kos: 5 }, // cutscene top helpers; coins never count
     leadVoiceGap: 8, // s between "takes the lead" voice lines
+    maxViewers: 5000, // remembered viewers; the least recently active outside a crew are dropped past this
     voice: true,
     gates: [
       { name: 'EDEN', era: 'BEFORE TIME', keys: ['eden', 'garden'], color: '#5effc8' },

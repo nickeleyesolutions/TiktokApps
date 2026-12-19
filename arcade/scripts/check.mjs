@@ -507,6 +507,15 @@ console.log('gate terminal');
     assert.ok(Math.abs(gt.chargeOf(gi) - (10 * w.gate.perTap + w.gate.perShare)) < 1e-9);
     assert.deepEqual(gt.viewers.get('b').banked, { free: 0, gift: 0 });
   });
+  test('gate: viewers stay bounded by maxViewers; crew members are never pruned', () => {
+    const { gt, w } = mk({ maxViewers: 50 });
+    gt.handle(chat('c', String(gt.lit[0] + 1))); // crew member, then inactive longest
+    run(gt, w.gate.roundSeconds + 0.1); // lock: likes bank, nobody joins
+    for (let i = 0; i < 200; i++) gt.handle(like('L' + i, 1));
+    assert.ok(gt.viewers.size <= 50, `size ${gt.viewers.size}`);
+    assert.ok(gt.viewers.has('c'), 'crew member kept');
+    assert.ok(gt.viewers.has('L199'), 'newest viewer kept');
+  });
   test('gate: helpers ranked by taps, chat and KOs; names cleaned', () => {
     const { gt, w } = mk();
     w.moderation = { ...(w.moderation || {}), blockedWords: ['badword'], replaceName: 'VIEWER' };

@@ -73,6 +73,7 @@ export class GateTerminal {
     this.syncT = 0;
     this.time = 0; // internal clock (s), drives the chat cooldown
     this.seq = 0;
+    this.tick = 0; // monotonic activity counter (viewer.act)
     this.leadGi = null;
     this.clash = new Clash({
       weights: env.weights,
@@ -162,9 +163,11 @@ export class GateTerminal {
   }
 
   // ------------------------------------------------------------ viewers
+  // Get or create the viewer for an event; every call counts as activity.
   viewer(user) {
     let v = this.viewers.get(user.id);
     if (!v) {
+      this.prune();
       v = {
         id: user.id,
         name: this.safeName(user.name || user.uid),
@@ -181,12 +184,26 @@ export class GateTerminal {
         lastChatAt: -1e9, // finite, so a snapshot round-trips through JSON
         followed: false,
         seq: ++this.seq,
+        act: 0,
       };
       this.viewers.set(user.id, v);
     } else if (user.avatar && !v.avatar) {
       v.avatar = user.avatar;
     }
+    v.act = ++this.tick;
     return v;
+  }
+
+  // Make room for one more viewer: drop the least recently active viewers
+  // that are not in a crew until the map is under maxViewers.
+  prune() {
+    const max = Math.max(1, Math.round(this.g.maxViewers) || 5000);
+    while (this.viewers.size >= max) {
+      let out = null;
+      for (const v of this.viewers.values()) if (v.crew == null && (!out || v.act < out.act)) out = v;
+      if (!out) return; // everyone is in a crew: keep them all
+      this.viewers.delete(out.id);
+    }
   }
 
   // Move a viewer into crew gi (one membership at most); banked charge lands there.
@@ -289,7 +306,9 @@ export class GateTerminal {
       return;
     }
     const v = this.viewers.get(e.user.id);
-    if (!v || v.crew == null || this.phase !== 'round') return;
+    if (!v) return;
+    v.act = ++this.tick;
+    if (v.crew == null || this.phase !== 'round') return;
     if (this.time - v.lastChatAt < g.chatCooldown) return;
     v.lastChatAt = this.time;
     v.chats++;
