@@ -48,3 +48,19 @@ export function followShow({ socket, params, me, go = (u) => location.replace(u)
     go('/show?' + q.toString());
   });
 }
+
+// The link rows of the director's Show card: the stream link first, then one
+// direct link per show. Never carries the director key.
+export function showLinks(origin) {
+  return [
+    { label: 'Stream', url: `${origin}/show?obs&lite` },
+    ...SHOW_IDS.map((id) => ({ label: SHOWS[id].label, url: `${origin}${SHOWS[id].path}?obs&lite` })),
+  ];
+}
+
+// The confirm text for switching shows, or null when no confirm is needed
+// (only a stream that is live or starting is worth asking about).
+export function switchConfirmText(broadcastStatus, id) {
+  if (!SHOWS[id] || (broadcastStatus !== 'live' && broadcastStatus !== 'starting')) return null;
+  return `Switch the stream to ${SHOWS[id].label} now?`;
+}

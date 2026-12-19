@@ -3,6 +3,7 @@
 import { buildPanel } from './panel.js';
 import { DEFAULT_WEIGHTS } from './shared/defaults.js';
 import { deepMerge, clone } from './shared/objpath.js';
+import { SHOWS, SHOW_IDS, showLinks, switchConfirmText } from './shared/shows.js';
 
 const $ = (id) => document.getElementById(id);
 const key = new URLSearchParams(location.search).get('key') || '';
@@ -40,6 +41,7 @@ socket.on('weights', (w) => {
   weights = deepMerge(clone(DEFAULT_WEIGHTS), w);
   panel.refresh(weights);
   $('gPortrait').value = weights.gate.portrait || '';
+  $('cPortrait').value = (weights.gateClassic && weights.gateClassic.portrait) || '';
   $('gTrack').value = (weights.audio && weights.audio.soundtrack) || '';
 });
 
@@ -59,6 +61,67 @@ socket.on('status', (s) => {
   $('tB').innerHTML = teamHtml(s.B, '#ff3d5e');
   $('meta').textContent = `D${s.dimension || 1} (${s.energy || 0} energy)${s.rift && s.rift.phase ? ' | rift ' + s.rift.type + ' ' + s.rift.phase + ' ' + s.rift.A + '/' + s.rift.B + ' of ' + s.rift.goal : s.rift ? ' | next rift ' + s.rift.next + 's' : ''} | round ${s.round} ${s.phase}${s.cine ? ' [' + s.cine + ']' : ''} | ${s.fps} fps @ ${s.res} | post ${s.post ? 'on' : 'off'} | sound ${s.audio ? 'on' : 'off (click the stage once)'} | seekers ${s.proj} | particles ${s.parts}${s.perf ? ' | cpu ' + s.perf.total + ' ms (battle ' + s.perf.world + ', hud ' + s.perf.hud + ')' : ''}${s.quality ? ' | auto-quality ' + s.quality : ''}${s.happyHour ? ' | happy hour ' + s.happyHour + 's' : ''}${s.boss ? ' | boss ' + s.boss.hp : ''}${s.crowd && s.crowd.poll ? ' | vote ' + s.crowd.poll.t + 's ' + s.crowd.poll.opts.map((o) => o[0] + ' ' + o[1]).join(', ') : ''}${s.crowd ? ' | goals ' + s.crowd.goals.map((g) => g[0] + ' ' + g[1] + '/' + g[2]).join(', ') : ''}`;
 });
+
+// ---------------------------------------------------------- show switcher
+let bcastStatus = 'off';
+let pickedShow = null;
+const showBtns = {};
+for (const id of SHOW_IDS) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.textContent = SHOWS[id].label;
+  b.onclick = () => {
+    if (id === pickedShow) return;
+    const q = switchConfirmText(bcastStatus, id);
+    if (q && !confirm(q)) return;
+    socket.emit('show:set', { show: id });
+  };
+  $('showBtns').appendChild(b);
+  showBtns[id] = b;
+}
+socket.on('show', (m) => {
+  pickedShow = m && SHOWS[m.show] ? m.show : null;
+  for (const id of SHOW_IDS) showBtns[id].classList.toggle('on', id === pickedShow);
+  $('showMeta').textContent = pickedShow ? `On the stream: ${SHOWS[pickedShow].label}` : 'show unknown';
+});
+function copyLink(url, btn, field) {
+  const done = () => {
+    btn.textContent = 'Copied';
+    setTimeout(() => (btn.textContent = 'Copy'), 2000);
+  };
+  const fallback = () => {
+    field.select();
+    try {
+      if (document.execCommand('copy')) return done();
+    } catch {}
+    btn.textContent = 'Select and copy';
+    setTimeout(() => (btn.textContent = 'Copy'), 2000);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(url).then(done, fallback);
+  else fallback();
+}
+for (const l of showLinks(location.origin)) {
+  const row = document.createElement('div');
+  row.className = 'linkrow';
+  const lbl = document.createElement('span');
+  lbl.className = 'lbl';
+  lbl.textContent = l.label;
+  const url = document.createElement('span');
+  url.className = 'url';
+  url.textContent = l.url;
+  const field = document.createElement('input');
+  field.type = 'text';
+  field.readOnly = true;
+  field.value = l.url;
+  field.setAttribute('aria-hidden', 'true');
+  field.tabIndex = -1;
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.textContent = 'Copy';
+  btn.onclick = () => copyLink(l.url, btn, field);
+  row.append(lbl, url, field, btn);
+  $('showLinks').appendChild(row);
+}
 
 // ---------------------------------------------------------- ascension time (/gate)
 let lastGate = null;
@@ -152,11 +215,44 @@ function loadGatePortraits() {
       sel.appendChild(o);
     }
     sel.value = (weights.gate && weights.gate.portrait) || '';
+    const cs = $('cPortrait');
+    while (cs.options.length > 1) cs.remove(1);
+    for (const f of list.filter((x) => /\.(png|jpe?g|webp|gif)$/i.test(x))) {
+      const o = document.createElement('option');
+      o.value = f;
+      o.textContent = `Guardian hologram: ${f}`;
+      cs.appendChild(o);
+    }
+    cs.value = (weights.gateClassic && weights.gateClassic.portrait) || '';
   });
 }
 $('gPortrait').onchange = () => api.patch('gate.portrait', $('gPortrait').value);
 $('gTrack').onchange = () => api.patch('audio.soundtrack', $('gTrack').value);
 loadGatePortraits();
+
+// ---------------------------------------------------------- ascension classic (/gate-classic)
+socket.on('classic', (g) => {
+  const phase = g.phase === 'boarding' ? `gate ${g.gate} ${g.dest} departs in ${g.t}s` : `${g.phase} gate ${g.gate} ${g.dest}`;
+  $('classicMeta').textContent = `${phase} | line ${g.line} | portal ${g.strength}% ${g.tier} (${g.capacity} seats) | crossed ${g.traveled}${g.sync ? ' | SYNC ' + g.sync : ''}${g.charter ? ' | charter gate ' + g.charter : ''} | ${g.fps} fps @ ${g.res}${g.perf ? ' | cpu ' + g.perf.total + ' ms' : ''} | sound ${g.audio ? 'on' : 'off (click the stage once)'}${g.front && g.front.length ? ' | next: ' + g.front.slice(0, 3).join(', ') : ''}`;
+});
+$('cPick').onclick = () => api.mock({ kind: 'chat', text: '7' });
+$('cRose').onclick = () => api.mock({ kind: 'gift', gift: 'rose', n: 1 });
+$('cGalaxy').onclick = () => api.mock({ kind: 'gift', gift: 'galaxy', n: 1 });
+$('cLion').onclick = () => api.mock({ kind: 'gift', gift: 'lion', n: 1 });
+$('cLikes').onclick = () => api.mock({ kind: 'likes', n: 500 });
+$('cDepart').onclick = () => api.cmd({ type: 'classic:depart' });
+$('cClear').onclick = () => confirm('Remove everyone from the boarding line?') && api.cmd({ type: 'classic:clear' });
+$('cTimeBtn').onclick = () => {
+  const t = $('cTime').value.trim().toUpperCase().slice(0, 32);
+  if (!t) return;
+  api.patch('gateClassic.timeMessage', t);
+  api.cmd({ type: 'classic:time', text: t });
+};
+$('cTitleBtn').onclick = () => {
+  const t = $('cTitle').value.trim().toUpperCase().slice(0, 22);
+  if (t) api.patch('gateClassic.title', t);
+};
+$('cPortrait').onchange = () => api.patch('gateClassic.portrait', $('cPortrait').value);
 
 socket.on('bridge', (b) => {
   const extra = b.error ? ` | ${b.error}` : '';
@@ -166,6 +262,7 @@ socket.on('bridge', (b) => {
 $('connect').onclick = () => socket.emit('bridge:connect', $('user').value);
 
 socket.on('broadcast', (b) => {
+  bcastStatus = b.status;
   $('bcast').style.display = b.available ? 'block' : 'none';
   if (!b.available) return;
   const since = b.since && b.status !== 'off' ? ` | ${Math.round((Date.now() - b.since) / 60000)} min` : '';
@@ -242,6 +339,18 @@ $('gUpBtn').onclick = async () => {
   } else {
     api.patch('gate.portrait', name);
     $('gUpMeta').textContent = `Uploaded ${name}. Now showing as the guardian hologram.`;
+  }
+};
+// Ascension Classic card: upload and use in one step
+$('cUpBtn').onclick = async () => {
+  const name = await uploadFile($('cUpFile').files[0], $('cUpMeta'));
+  if (!name) return;
+  if (isAudioFile(name)) {
+    api.patch('audio.soundtrack', name);
+    $('cUpMeta').textContent = `Uploaded ${name}. Now playing as the soundtrack.`;
+  } else {
+    api.patch('gateClassic.portrait', name);
+    $('cUpMeta').textContent = `Uploaded ${name}. Now showing as the guardian hologram.`;
   }
 };
 

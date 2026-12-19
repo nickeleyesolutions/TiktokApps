@@ -1760,7 +1760,7 @@ console.log('tiktok bridge');
 // ------------------------------------------------------ show switcher (server side)
 console.log('show switcher');
 {
-  const { SHOWS, SHOW_IDS, showId, showUrl, pageShow, followShow } = await import('../public/js/shared/shows.js');
+  const { SHOWS, SHOW_IDS, showId, showUrl, pageShow, followShow, showLinks, switchConfirmText } = await import('../public/js/shared/shows.js');
   const { ShowStore, parseShowCommand } = await import('../src/showStore.js');
   const fs = await import('node:fs');
   const os = await import('node:os');
@@ -1828,6 +1828,18 @@ console.log('show switcher');
     followShow({ socket: direct, params: new URLSearchParams('obs'), me: 'time', go: (u) => dcalls.push(u) });
     direct.emit('show', { show: 'arena' });
     assert.equal(dcalls.length, 0, 'a directly opened page never jumps');
+  });
+  test('director: link list has Stream first, then every show, no key', () => {
+    const l = showLinks('https://x.example');
+    assert.deepEqual(l.map((r) => r.label), ['Stream', 'Arena', 'Ascension Time', 'Ascension Classic']);
+    assert.deepEqual(l.map((r) => r.url), ['https://x.example/show?obs&lite', 'https://x.example/?obs&lite', 'https://x.example/gate?obs&lite', 'https://x.example/gate-classic?obs&lite']);
+    assert.ok(!l.some((r) => /key=/.test(r.url)));
+  });
+  test('director: switch confirm only while live or starting', () => {
+    assert.equal(switchConfirmText('live', 'classic'), 'Switch the stream to Ascension Classic now?');
+    assert.equal(switchConfirmText('starting', 'arena'), 'Switch the stream to Arena now?');
+    for (const st of ['off', 'stopping', '', undefined, null]) assert.equal(switchConfirmText(st, 'time'), null);
+    assert.equal(switchConfirmText('live', 'nope'), null);
   });
   const { buildMessages } = await import('../src/chatbot.js');
   test('chat bot: a classic status gets evergreen lines only', () => {

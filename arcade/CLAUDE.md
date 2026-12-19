@@ -136,12 +136,27 @@ Design: `docs/superpowers/specs/2026-12-19-ascension-crew-clash-design.md`.
 - Wording rules (from the TikTok research notes below): crews, charge, badges and gates are described as on-screen effects; nothing promises a real-world return; the KJV verse sits in the ticker, never next to a gift line; free actions come first in every explanation (type a number, tap, chat, share), gifts last; the chat bot has exactly one line that mentions gifts, and it describes what a gift does (seekers, badge); never ask a crew to gift to win (no "gift to win", no "your gate needs gifts"); sync minutes are announced on screen, not in chat; joining a crew is free (chat or a tap), gifts are never required to join; never show or post bet, jackpot, raffle, lottery, ticket, payment or donate.
 - Naming: original names only (gate, portal, ark, crew, warden). Do not use STARGATE or MAJESTIC 12 on screen, do not copy the show's nine-chevron ring or vortex. The guardian photo is cropped below its STARGATE ATLANTIS sign; the ring prop behind the person in that photo is still visible inside our gate.
 
+## Show switcher (/show)
+
+Three shows share one server and one director: `arena` (`/`), `time` (Ascension Time, `/gate`), `classic` (Ascension Classic, `/gate-classic`). The table is `public/js/shared/shows.js` (`SHOWS`, `SHOW_IDS`, `showUrl`, `followShow`, `showLinks`, `switchConfirmText`). The host's pick is stored in `config/show.json` (gitignored; missing, corrupt or unknown means `arena`) by `src/showStore.js`.
+- `/show` redirects to the picked page, keeping every query parameter and adding `via=show` once. LIVE Studio's Link source (and the VM broadcaster) point at `/show?obs&lite` once, and the pick decides what it shows.
+- The server sends a `show` socket event to stages and directors on connect and after each change. A page opened through `/show` (`via=show`) calls `followShow` and goes back through `/show` when the pick is not itself; a page opened directly never moves.
+- Switch from the director's Show card (socket `show:set`; asks `Switch the stream to <label> now?` only while the broadcast status is `live` or `starting`) or from owner chat `!show arena|time|classic`. No bash, git or restart is involved.
+- The Show card also lists copyable links: Stream (`/show?obs&lite`) and one direct link per show. They never contain the director key.
+
+## Ascension Classic (/gate-classic)
+
+The old Ascension Time portal (the `d0f114f` version: clock, 13 rotating gates, boarding line, portal strength and tiers) kept as its own show, as the host streamed it. It keeps that design as the host chose, including gift priority on the boarding line and the charter gate. The one change: the word "ticket" never appears on screen, in posted text or on director buttons (a test in `scripts/check.mjs` enforces it).
+- Code: `public/gate-classic.html`, `public/js/gate-classic/`. Settings: `DEFAULT_WEIGHTS.gateClassic` (the old `gate` block verbatim) and `SCHEMA` group `Ascension Classic` (`gateClassic.*`). The weights migration never touches `gateClassic`.
+- Commands use the `classic:` prefix (`classic:depart`, `classic:dial`, `classic:time`, `classic:strength`, `classic:clear`; sent by the director, there are no owner chat words for them yet); `GateTerminal` ignores them and Classic ignores `gate:*`. Status mode is `gate-classic` (director event `classic`), hot-reload key `classic:snapshot`.
+- The director's Ascension Classic card has the old buttons (Rose gift, Galaxy, Lion, Depart now, Clear line), time message, show name, upload and hologram menu. The soundtrack menu (`audio.soundtrack`, shared by every show) stays on the Ascension Time card only.
+
 Owner chat commands (owners list, moderators, or the host; `handleOwnerCommand` in `server.js`):
 arena `!hh` (or `!happyhour`), `!boss`, `!stagger a|b`, `!limit a|b`, `!gate a|b`,
 `!meteor a|b`, `!heal a|b`, `!reset`, `!rift like|gift|chat|coin`,
 `!anomaly attractor|void|anomaly`, `!ascend N`, `!vote`; gate `!round`, `!end`
 (or `!depart`), `!skip`, `!light 3 7 11`, `!charge 7 80`, `!dial 7`, `!time TEXT`,
-`!strength 80`; both `!theme ID`, `!set path value`, `!say text`.
+`!strength 80`; show `!show arena|time|classic`; both `!theme ID`, `!set path value`, `!say text`.
 
 ## Hard rules
 

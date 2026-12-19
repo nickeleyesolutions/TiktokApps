@@ -321,9 +321,26 @@ Settings, uploads, hall of fame and recordings stay in place either way.
 
 ## Gate Terminal: Ascension Time (second show format)
 
-Same server, same director, a different page. In TikTok LIVE Studio, edit the
-Link source and change the address ending from `/?obs&lite` to
-`/gate?obs&lite`. Change it back to show the arena again. No restart needed.
+Same server, same director, a different page. Choose the show from the
+director's **Show** card (Arena, Ascension Time or Ascension Classic). No
+restart and no bash needed to switch.
+
+One-time setup: in TikTok LIVE Studio (and for the VM broadcaster) set the Link
+source to the **Stream** link on the Show card, which ends in `/show?obs&lite`.
+That address always shows whichever show is picked, so you never edit it again.
+The card also has Copy buttons for each show's direct link (`/?obs&lite`,
+`/gate?obs&lite`, `/gate-classic?obs&lite`), for a Link source you want pinned
+to one show. Switching while live asks to confirm, and the stream changes
+within a few seconds.
+
+Installing this update (the Show card and Ascension Classic) needs one
+`update.sh` run on the VM, after a stream, not during one. After that,
+switching shows never needs it. The pick is kept in `config/show.json`.
+
+Ascension Classic (`/gate-classic`) is the earlier portal, kept as its own
+show with its own settings group and its own director card (its buttons live
+there; it has no owner chat words). `!show arena|time|classic` switches shows
+from your own chat account.
 
 - The show runs in 90 s rounds. Each round lights 3 gates (they rotate
   through all 13). Viewers join a lit gate's crew by typing its number (or a
