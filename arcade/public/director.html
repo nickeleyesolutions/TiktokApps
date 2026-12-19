@@ -64,7 +64,7 @@
     </div>
   </div>
 
-  <h3>Gate Terminal (/gate)</h3>
+  <h3>Ascension Time (/gate)</h3>
   <div class="card">
     <p class="note">The second show format: a clock, 13 rotating gates and a boarding line. To show it, change your LIVE Studio Link source address to end in <b>/gate?obs&amp;lite</b> instead of <b>/?obs&amp;lite</b>. Change it back to return to the arena. Both use this same director.</p>
     <div class="meta" id="gateMeta">gate page not open</div>
@@ -82,10 +82,20 @@
       <button id="gTimeBtn" type="button">Set time message</button>
     </div>
     <div class="row" style="margin-top:6px">
+      <input id="gTitle" type="text" maxlength="22" placeholder="Show name, e.g. ASCENSION TIME">
+      <button id="gTitleBtn" type="button">Set show name</button>
+    </div>
+    <div class="row" style="margin-top:6px">
+      <input id="gUpFile" type="file" accept="audio/*,image/*">
+      <button id="gUpBtn" type="button">Upload picture or song</button>
+    </div>
+    <div class="meta" id="gUpMeta">A picture becomes the guardian hologram, a song becomes the soundtrack. Only use music you have the rights to stream.</div>
+    <div class="row" style="margin-top:6px">
       <select id="gPortrait"><option value="">Guardian hologram: none</option></select>
+      <select id="gTrack"><option value="">Soundtrack: none (ambient drone)</option></select>
       <a id="gOpen" class="btnlink" href="/gate?preview" target="_blank" rel="noopener">Preview /gate</a>
     </div>
-    <p class="note">Upload the guardian picture under "Soundtrack &amp; backdrops", then pick it here. Owner chat commands: !depart, !dial 7, !time TEXT, !strength 80.</p>
+    <p class="note">Owner chat commands: !depart, !dial 7, !time TEXT, !strength 80.</p>
   </div>
 
   <h3>Auto messages for chat</h3>

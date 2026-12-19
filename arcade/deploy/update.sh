@@ -28,3 +28,4 @@ sudo systemctl restart arena-server
 sleep 3
 echo "Updated to $(git log --oneline -1)"
 curl -s localhost:3000/api/health; echo
+echo "Your director (control panel) link:  bash ~/TiktokApps/arcade/deploy/director-link.sh"

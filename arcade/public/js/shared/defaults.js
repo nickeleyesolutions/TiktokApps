@@ -141,6 +141,7 @@ export const DEFAULT_WEIGHTS = {
   // Gate Terminal (/gate): pick a gate in chat, any gift is a ticket, class by coins.
   gate: {
     enabled: true,
+    title: 'ASCENSION TIME', // show name: clock header, page title, chat bot welcome
     timeZone: '', // '' = the clock of the computer showing the page; or e.g. 'America/Chicago'
     timeMessage: 'TIME TO MANIFEST', // "IT IS TIME FOR" line; owner command !time sets it live
     // Shown on its own in the ticker, exact KJV wording (public domain outside the UK). '' hides it.

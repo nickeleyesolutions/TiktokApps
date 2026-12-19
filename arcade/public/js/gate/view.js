@@ -508,9 +508,14 @@ export class GateView {
     const p = clockParts(now || new Date(), gw.timeZone);
     ctx.textBaseline = 'alphabetic';
     ctx.textAlign = 'left';
-    ctx.font = ORB(700, 13);
+    ctx.font = ORB(900, 14);
+    ctx.fillStyle = '#ffd34a';
+    const title = String(gw.title || '').toUpperCase().slice(0, 22);
+    if (title) ctx.fillText(title, x + 20, y + 22);
+    const tw = title ? ctx.measureText(title + '  ').width : 0;
+    ctx.font = ORB(700, 14);
     ctx.fillStyle = '#9fb0e8';
-    ctx.fillText(gw.timeZone ? 'NOW · ' + gw.timeZone.split('/').pop().replace(/_/g, ' ').toUpperCase() : 'NOW · LOCAL TIME', x + 20, y + 22);
+    ctx.fillText(gw.timeZone ? 'NOW · ' + gw.timeZone.split('/').pop().replace(/_/g, ' ').toUpperCase() : 'NOW', x + 20 + tw, y + 22);
     const hm = `${p.h12}:${p.mm}`;
     ctx.font = ORB(900, 58);
     ctx.lineWidth = 6;

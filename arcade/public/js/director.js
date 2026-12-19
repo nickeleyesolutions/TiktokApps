@@ -40,6 +40,7 @@ socket.on('weights', (w) => {
   weights = deepMerge(clone(DEFAULT_WEIGHTS), w);
   panel.refresh(weights);
   $('gPortrait').value = weights.gate.portrait || '';
+  $('gTrack').value = (weights.audio && weights.audio.soundtrack) || '';
 });
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -77,8 +78,24 @@ $('gTimeBtn').onclick = () => {
   api.patch('gate.timeMessage', t);
   api.cmd({ type: 'gate:time', text: t });
 };
+$('gTitleBtn').onclick = () => {
+  const t = $('gTitle').value.trim().toUpperCase().slice(0, 22);
+  if (t) api.patch('gate.title', t);
+};
+function isAudioFile(f) {
+  return /\.(mp3|m4a|aac|ogg|oga|wav)$/i.test(f);
+}
 function loadGatePortraits() {
   api.assets().then((list) => {
+    const tr = $('gTrack');
+    while (tr.options.length > 1) tr.remove(1);
+    for (const f of list.filter(isAudioFile)) {
+      const o = document.createElement('option');
+      o.value = f;
+      o.textContent = `Soundtrack: ${f}`;
+      tr.appendChild(o);
+    }
+    tr.value = (weights.audio && weights.audio.soundtrack) || '';
     const sel = $('gPortrait');
     while (sel.options.length > 1) sel.remove(1);
     for (const f of list.filter((x) => /\.(png|jpe?g|webp|gif)$/i.test(x))) {
@@ -91,6 +108,7 @@ function loadGatePortraits() {
   });
 }
 $('gPortrait').onchange = () => api.patch('gate.portrait', $('gPortrait').value);
+$('gTrack').onchange = () => api.patch('audio.soundtrack', $('gTrack').value);
 loadGatePortraits();
 
 socket.on('bridge', (b) => {
@@ -145,19 +163,38 @@ $('codeBtn').onclick = () => {
   $('code').classList.remove('show');
 };
 
-$('upBtn').onclick = async () => {
-  const f = $('upFile').files[0];
-  if (!f) return ($('upMeta').textContent = 'Choose a file first.');
-  $('upMeta').textContent = `Uploading ${f.name} (${Math.round(f.size / 1024 / 1024 * 10) / 10} MB)...`;
+async function uploadFile(f, meta) {
+  if (!f) {
+    meta.textContent = 'Choose a file first.';
+    return null;
+  }
+  meta.textContent = `Uploading ${f.name} (${Math.round(f.size / 1024 / 1024 * 10) / 10} MB)...`;
   try {
     const r = await fetch(`/api/upload?key=${encodeURIComponent(key)}&name=${encodeURIComponent(f.name)}`, { method: 'POST', body: f });
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || r.status);
-    $('upMeta').textContent = `Uploaded ${d.name}. Pick it under Look > Soundtrack (or Backdrop), or as the Gate guardian hologram.`;
     panel.loadAssets();
     loadGatePortraits();
+    return d.name;
   } catch (e) {
-    $('upMeta').textContent = `Upload failed: ${e.message}`;
+    meta.textContent = `Upload failed: ${e.message}`;
+    return null;
+  }
+}
+$('upBtn').onclick = async () => {
+  const name = await uploadFile($('upFile').files[0], $('upMeta'));
+  if (name) $('upMeta').textContent = `Uploaded ${name}. Pick it under Look > Soundtrack (or Backdrop), or as the Ascension Time guardian hologram.`;
+};
+// Ascension Time card: upload and use in one step
+$('gUpBtn').onclick = async () => {
+  const name = await uploadFile($('gUpFile').files[0], $('gUpMeta'));
+  if (!name) return;
+  if (isAudioFile(name)) {
+    api.patch('audio.soundtrack', name);
+    $('gUpMeta').textContent = `Uploaded ${name}. Now playing as the soundtrack.`;
+  } else {
+    api.patch('gate.portrait', name);
+    $('gUpMeta').textContent = `Uploaded ${name}. Now showing as the guardian hologram.`;
   }
 };
 

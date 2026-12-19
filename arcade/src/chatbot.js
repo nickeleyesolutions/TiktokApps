@@ -39,7 +39,7 @@ export function buildGateMessages(s, w) {
   if (s.charter) add(`Gate ${s.charter} is chartered and departs next with every seat open.`, 3);
   if (s.phase === 'boarding' && s.t <= 20 && s.dest) add(`Gate ${s.gate} to ${s.dest} (${s.era}) departs in ${s.t}s. Type ${s.gate} in chat to pick it.`, 2);
   if (s.line > 0 && s.capacity < s.line) add(`${s.line} travelers in line, ${s.capacity} seats per departure. Taps and shares raise the portal and add seats for everyone.`, 2);
-  add('Welcome to the GATE TERMINAL! Type a number 1 to 13 to pick your destination. Every gate and era is on the board.');
+  add(`Welcome to ${String(g.title || 'the GATE TERMINAL').toUpperCase()}! Type a number 1 to 13 to pick your destination. Every gate and era is on the board.`);
   add(`Any gift shows an on-screen pass: Pilgrim ${fmt(th[0])}+ coins, Voyager ${fmt(th[1])}+, First Class ${fmt(th[2])}+, Archangel ${fmt(th[3])}+ boards first, Ark Commander ${fmt(th[4])}+ ${g.charter !== false ? 'charters a gate' : 'too'}.`);
   add(`Portal at ${s.strength || 0}% (${s.tier || 'FLICKER'}). Taps and shares raise it for everyone. More strength = more seats on every departure.`);
   if (s.timeMsg) add(`The clock says: ${s.timeMsg}. What time is it where you are? Pick your era: type 1 to 13.`);

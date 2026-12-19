@@ -234,6 +234,23 @@ fame and recordings are kept:
 bash TiktokApps/arcade/deploy/update.sh
 ```
 
+### Lost the director link or key
+
+On the VM (SSH button), this prints your full control-panel link to click or bookmark:
+
+```bash
+bash ~/TiktokApps/arcade/deploy/director-link.sh
+```
+
+No key set, or you want a new one (the old link stops working; the game server
+restarts for a few seconds and the stage reconnects by itself):
+
+```bash
+bash ~/TiktokApps/arcade/deploy/director-link.sh --new
+```
+
+Keep the link private: anyone with it can control the show.
+
 ### Switching versions (revert)
 
 `update.sh` takes an optional branch name. The branch `arena-v1-stable` is the
