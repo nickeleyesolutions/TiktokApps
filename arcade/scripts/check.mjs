@@ -974,6 +974,27 @@ console.log('chat bot wording');
     assert.ok(lit && lit.text.startsWith('Gates 3, 7 and 11 are lit (9s left).'), JSON.stringify(rnd));
     assert.ok(!rnd.some((m) => / $/.test(m.text)));
   });
+  await (async () => {
+    // the round line's countdown must not make it a new message every 45 s
+    const { ChatBot } = await import('../src/chatbot.js');
+    const bot = new ChatBot({ env: {} });
+    const posted = [];
+    bot.conn = { sendMessage: async (t) => posted.push(t) };
+    const at = (t) => ({ ...s, phase: 'round', t, last: { ...s.last, round: 5 } });
+    const first = bot.pick(at(60), w);
+    assert.equal(first.prio, 2, JSON.stringify(first));
+    await bot.send(first.text, first.key);
+    const again = bot.pick(at(15), w);
+    assert.equal(posted.length, 1);
+    assert.notEqual(buildGateMessages(at(15), w).find((m) => m.prio === 2).text, first.text, 'the texts differ only by the countdown');
+    test('chat bot: a round line with a new countdown counts as a repeat; prio 1 lines get a turn', () => {
+      assert.equal(again.prio, 1, JSON.stringify(again));
+      assert.ok(!again.text.startsWith('Gates '), again.text);
+    });
+    const other = bot.pick({ ...at(50), lit: s.lit.map((l) => ({ ...l, gate: l.gate + 1 })) }, w);
+    test('chat bot: a new set of lit gates is a new round line', () => assert.equal(other.prio, 2, JSON.stringify(other)));
+    await bot.stop();
+  })();
 }
 
 // ------------------------------------------------------ tiktok bridge retry policy

@@ -16,7 +16,9 @@
 //      sign server to do it. Use a secondary account for this, not your main one.
 //
 // Messages are spaced at least MIN_GAP_MS apart whatever the weights say, and
-// the same text is never repeated within REPEAT_MS.
+// the same message is never repeated within REPEAT_MS. A message's `key` (else
+// its text) decides what counts as the same: the round line's key leaves out
+// its countdown, so a new "{t}s left" does not make it a new message.
 import { EventEmitter } from 'node:events';
 import { TikTokLiveConnection } from 'tiktok-live-connector';
 
@@ -45,7 +47,7 @@ const joinList = (a, last) => (a.length < 2 ? a.join('') : `${a.slice(0, -1).joi
 // under gift baiting). It describes what a gift does, never "gift to win".
 export function buildGateMessages(s, w) {
   const out = [];
-  const add = (text, prio = 1) => out.push({ text: cut(text), prio });
+  const add = (text, prio = 1, key) => out.push({ text: cut(text), prio, key: key || cut(text) });
   const g = (w && w.gate) || {};
   const lit = Array.isArray(s.lit) ? s.lit.filter((l) => l && l.gate) : [];
   const last = s.last;
@@ -53,11 +55,11 @@ export function buildGateMessages(s, w) {
   if (last && last.gate && (last.round === s.round - 1 || s.phase === 'cutscene')) {
     const helpers = (Array.isArray(last.helpers) ? last.helpers : []).filter(Boolean).slice(0, 3);
     const dest = String(last.dest || '').toUpperCase();
-    add(`Round ${last.round}: Gate ${last.gate}${dest ? ` (${dest})` : ''} wins and warps to ${last.era || 'a new era'}.${helpers.length ? ` Top helpers: ${helpers.join(', ')}.` : ''}`, 3);
+    add(`Round ${last.round}: Gate ${last.gate}${dest ? ` (${dest})` : ''} wins and warps to ${last.era || 'a new era'}.${helpers.length ? ` Top helpers: ${helpers.join(', ')}.` : ''}`, 3, `result:${last.round}`);
   }
   if (s.phase === 'round' && lit.length) {
     const nums = lit.map((l) => l.gate);
-    add(`Gates ${joinList(nums, 'and')} are lit (${s.t}s left). Type ${joinList(nums, 'or')} to join a crew. A tap joins the crew that is behind.`, 2);
+    add(`Gates ${joinList(nums, 'and')} are lit (${s.t}s left). Type ${joinList(nums, 'or')} to join a crew. A tap joins the crew that is behind.`, 2, `lit:${nums.join(',')}`);
   }
   add(`Welcome to ${g.title || 'ASCENSION TIME'}! Type a lit gate number to join a crew and fight for it.`);
   add("Taps, chat, shares and knockouts charge your crew's gate.");
@@ -71,7 +73,7 @@ export function buildGateMessages(s, w) {
 export function buildMessages(status, w) {
   if (status && status.mode === 'gate') return buildGateMessages(status, w);
   const out = [];
-  const add = (text, prio = 1) => out.push({ text: text.slice(0, MAX_LEN), prio });
+  const add = (text, prio = 1) => out.push({ text: text.slice(0, MAX_LEN), prio, key: text.slice(0, MAX_LEN) });
   const s = status || {};
   const A = s.A || {};
   const B = s.B || {};
@@ -117,7 +119,7 @@ export class ChatBot extends EventEmitter {
     this.room = '';
     this.lastSent = 0;
     this.lastSuggest = 0;
-    this.sent = new Map(); // text -> time
+    this.sent = new Map(); // message key (else text) -> time
     this.idx = 0;
     this.blockedUntil = 0;
     this.connecting = false;
@@ -137,8 +139,8 @@ export class ChatBot extends EventEmitter {
     const list = buildMessages(status, w);
     if (any) return list[this.idx++ % list.length];
     const now = Date.now();
-    for (const [t, at] of this.sent) if (now - at > REPEAT_MS) this.sent.delete(t);
-    const fresh = list.filter((m) => !this.sent.has(m.text));
+    for (const [k, at] of this.sent) if (now - at > REPEAT_MS) this.sent.delete(k);
+    const fresh = list.filter((m) => !this.sent.has(m.key || m.text));
     const pool = fresh.length ? fresh : list;
     const top = Math.max(...pool.map((m) => m.prio));
     const hot = pool.filter((m) => m.prio === top);
@@ -174,7 +176,7 @@ export class ChatBot extends EventEmitter {
     if (!this.conn || this.room !== room) return this.start(room);
     if (this.state.status !== 'connected' || now - this.lastSent < gap) return;
     const m = this.pick(status, w);
-    if (m) await this.send(m.text);
+    if (m) await this.send(m.text, m.key);
   }
 
   async start(room) {
@@ -203,11 +205,11 @@ export class ChatBot extends EventEmitter {
     }
   }
 
-  async send(text) {
+  async send(text, key = text) {
     try {
       await this.conn.sendMessage(text);
       this.lastSent = Date.now();
-      this.sent.set(text, this.lastSent);
+      this.sent.set(key || text, this.lastSent);
       this.setState({ sent: this.state.sent + 1, lastText: text, error: '' });
     } catch (e) {
       this.lastSent = Date.now();
