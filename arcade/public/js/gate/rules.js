@@ -113,7 +113,22 @@ export class GateTerminal {
     const p = this.pool.get(gi);
     if (!p) return 0;
     const G = p.gift;
-    return p.free + G / (1 + G / this.g.giftSoftCap);
+    const cap = this.g.giftSoftCap;
+    if (!(cap > 0)) return p.free + G; // no cap configured: the gift counts in full
+    return p.free + G / (1 + G / cap);
+  }
+
+  // Raw charge of one gift of this coin value: chargePerCoin * coins^chargeExp.
+  giftPoints(coins) {
+    const c = Math.max(0, Number(coins) || 0);
+    return this.g.chargePerCoin * Math.pow(c, this.g.chargeExp);
+  }
+
+  // Seekers fired per gift: last seekerSteps row with min <= coins, else 0.
+  seekersFor(coins) {
+    let n = 0;
+    for (const [min, k] of this.g.seekerSteps || []) if (coins >= min) n = k;
+    return n;
   }
 
   members(gi) {
@@ -262,8 +277,11 @@ export class GateTerminal {
       case 'follow':
         this.onFollow(e);
         break;
+      case 'gift':
+        this.onGift(e);
+        break;
       default:
-        break; // gifts: not handled yet
+        break;
     }
   }
 
@@ -316,7 +334,8 @@ export class GateTerminal {
   }
 
   onLike(e) {
-    const n = Math.max(0, Number(e.count) || 0);
+    const c = Number(e.count);
+    const n = Number.isFinite(c) && c > 0 ? Math.min(1000, c) : 0;
     if (!n) return;
     const v = this.viewer(e.user);
     if (this.phase === 'round') {
@@ -333,6 +352,35 @@ export class GateTerminal {
       v.shares++;
     }
     this.addFree(v, this.g.perShare, 'share');
+  }
+
+  // Gifts: deterministic charge into the gift pool of the viewer's gate; banked
+  // outside a round. Streak packets (delta) multiply, never exponentiate.
+  onGift(e) {
+    const delta = e.delta;
+    if (!(delta > 0)) return;
+    const coins = Number(e.gift && e.gift.coins) || 0;
+    const v = this.viewer(e.user);
+    const before = v.cls;
+    v.coins += delta * coins;
+    v.cls = classFor(v.coins, this.g);
+    const pts = delta * this.giftPoints(coins) * (this.sync ? this.g.syncMul : 1);
+    const n = delta * this.seekersFor(coins);
+    const name = (e.gift && e.gift.name) || '';
+    const up = v.cls > before;
+    if (this.phase === 'round') {
+      if (v.crew == null) this.join(v, this.trailing(), 'gift');
+      const gi = v.crew;
+      if (pts > 0) {
+        this.pool.get(gi).gift += pts;
+        this.emit('charge', gi, pts, 'gift');
+      }
+      if (n > 0) this.clash.volley(gi, v.id, n, this.g.seekerDamage);
+      this.emit('gift', v, gi, n, name, up);
+    } else {
+      if (pts > 0) v.banked.gift += pts;
+      this.emit('gift', v, null, n, name, up);
+    }
   }
 
   // First follow per viewer per session; banked if the viewer has no crew yet.

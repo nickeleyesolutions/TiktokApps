@@ -527,6 +527,78 @@ console.log('gate terminal');
     assert.equal(h[0].name, 'VIEWER');
     assert.equal(h[0].score, 50 * w.gate.helperWeights.taps);
   });
+  test('gate: a streak split into packets gives the same charge and seekers as one packet', () => {
+    const A = mk(), B = mk();
+    for (const { gt } of [A, B]) gt.handle(chat('g', String(gt.lit[0] + 1)));
+    for (let i = 0; i < 10; i++) A.gt.handle(gift('g', 1, 1));
+    B.gt.handle(gift('g', 1, 10));
+    assert.equal(A.gt.chargeOf(A.gt.lit[0]), B.gt.chargeOf(B.gt.lit[0]));
+    const s = (log) => log.filter(([k]) => k === 'gift').reduce((t, e) => t + e[3], 0);
+    assert.equal(s(A.log), s(B.log));
+  });
+  test('gate: delta 0 (streak end) does nothing', () => {
+    const { gt, log } = mk();
+    gt.handle(gift('g', 100, 0));
+    assert.ok(!log.some(([k]) => k === 'gift'));
+    assert.equal(gt.viewers.has('g') ? gt.viewers.get('g').coins : 0, 0);
+  });
+  test('gate: gift soft cap: 8 active free-action viewers beat one 1,000-coin gift; a gift still beats 30 taps', () => {
+    const { gt, w } = mk({ chatCooldown: 0, perKO: 0 });
+    const [a, b] = gt.lit;
+    for (let i = 0; i < 8; i++) { gt.handle(chat('f' + i, String(a + 1))); gt.handle(like('f' + i, 40)); for (let k = 0; k < 5; k++) gt.handle(chat('f' + i, 'go')); }
+    gt.handle(chat('whale', String(b + 1)));
+    gt.handle(gift('whale', 1000));
+    assert.ok(gt.chargeOf(a) > gt.chargeOf(b));
+    assert.ok(gt.giftPoints(100) > 30 * w.gate.perTap);
+  });
+  test('gate: gift outside a crew joins the trailing crew; badge class follows session coins', () => {
+    const { gt, log } = mk();
+    gt.handle(gift('n', 1000));
+    assert.equal(gt.viewers.get('n').crew, Math.min(...gt.lit), 'all tied: trailing is the lowest gate number');
+    assert.equal(gt.viewers.get('n').cls, 3);
+    assert.ok(log.some(([k, v, , , , up]) => k === 'gift' && v.id === 'n' && up === true));
+  });
+  test('gate: helper ranking ignores coins', () => {
+    const { gt } = mk();
+    const a = gt.lit[0];
+    gt.handle(chat('rich', String(a + 1)));
+    gt.handle(gift('rich', 10000));
+    gt.handle(chat('tapper', String(a + 1)));
+    gt.handle(like('tapper', 1));
+    assert.equal(gt.helpers(a)[0].id, 'tapper');
+  });
+  test('gate: gifts, taps and shares during lock/cutscene are banked and land in the next crew', () => {
+    const { gt, w } = mk();
+    run(gt, w.gate.roundSeconds + 0.1); // lock
+    gt.handle(gift('b', 100));
+    gt.handle(like('b', 10));
+    run(gt, w.gate.lockSeconds + w.gate.emptyCutsceneSeconds + 0.2); // next round
+    const gi = gt.lit[0];
+    gt.handle(chat('b', String(gi + 1)));
+    const G = gt.giftPoints(100);
+    assert.ok(Math.abs(gt.chargeOf(gi) - (10 * w.gate.perTap + G / (1 + G / w.gate.giftSoftCap))) < 1e-9);
+    assert.deepEqual(gt.viewers.get('b').banked, { free: 0, gift: 0 });
+  });
+  test('gate: giftSoftCap <= 0 means no cap (no NaN)', () => {
+    for (const cap of [0, -5]) {
+      const { gt } = mk({ giftSoftCap: cap });
+      const a = gt.lit[0];
+      gt.handle(chat('g', String(a + 1)));
+      gt.handle(gift('g', 100));
+      const c = gt.chargeOf(a);
+      assert.ok(Number.isFinite(c));
+      assert.ok(Math.abs(c - gt.giftPoints(100)) < 1e-9);
+    }
+  });
+  test('gate: like counts are finite and bounded (NaN/negative = 0, at most 1000 per event)', () => {
+    const { gt, w } = mk();
+    const a = gt.lit[0];
+    gt.handle(chat('l', String(a + 1)));
+    for (const n of [NaN, Infinity, -4, 'x']) gt.handle(like('l', n));
+    assert.equal(gt.chargeOf(a), 0);
+    gt.handle(like('l', 1e9));
+    assert.ok(Math.abs(gt.chargeOf(a) - 1000 * w.gate.perTap) < 1e-9);
+  });
 }
 
 // ------------------------------------------------------ tiktok bridge retry policy
