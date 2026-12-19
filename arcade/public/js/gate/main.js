@@ -2,7 +2,7 @@
 // the arena stays at /, this page is what LIVE Studio or OBS captures at
 // /gate?obs&lite. Same events, same director, same weights file.
 // URL params: ?demo (local mock crowd)  ?preview (no status reports)  ?obs  ?lite (same as without: no WebGL here)  ?nobloom  ?safe (show TikTok UI zones)  ?res=720|1080
-import { W, H, clamp, rand } from '../util.js';
+import { W, H, clamp, rand, speakable } from '../util.js';
 import { DEFAULT_WEIGHTS } from '../shared/defaults.js';
 import { deepMerge, clone } from '../shared/objpath.js';
 import { createNormalizer } from '../shared/normalizer.js';
@@ -78,20 +78,55 @@ const koSeen = new Set(); // fighters already given a KO burst this frame
 
 const say = (text, prio = 1) => weights.gate.voice && voice.say(text, prio);
 const gateColor = (i) => (gt.gates[i] && gt.gates[i].color) || '#ffffff';
+const sound = () => sfx.ready;
+// Gate names and eras for speech: words in lower case so they are not spelled
+// out, BC / AD kept as letters.
+const spoken = (s) =>
+  String(s || '')
+    .split(/\s+/)
+    .map((w) => (/^(BC|AD)$/.test(w) ? w : w.toLowerCase()))
+    .join(' ')
+    .trim();
+// "Gates 3, 7 and 11 are open." (1-based numbers)
+function openLine(lit) {
+  const n = lit.map((gi) => gi + 1);
+  if (n.length === 1) return `Gate ${n[0]} is open. Pick your crew.`;
+  return `Gates ${n.slice(0, -1).join(', ')} and ${n[n.length - 1]} are open. Pick your crew.`;
+}
+let leadSaidAt = -Infinity; // gt.time of the last "takes the lead" line
+let slamN = 0; // slams in this lock, staggers the impacts
+// "{name}, your gate is lit." waits for the round line to finish (frame-driven,
+// so nothing is left over after a hot reload); the highest class wins the slot.
+let homeCall = null;
 const gt = new GateTerminal({
   weights: () => weights,
   now: () => new Date(),
   on: {
-    // Task 8 adds voice lines and sounds for the round events below.
     round: (lit) => {
       view.round(lit);
       proj.clear();
+      homeCall = null;
+      say(openLine(lit), 3);
+      // the lit-trio chime: one rising tone per lit gate
+      if (sound()) lit.forEach((gi, k) => sfx.tone(523 * Math.pow(2, (k * 4) / 12), 523 * Math.pow(2, (k * 4) / 12), 0.32, 'triangle', 0.07, k * 0.14));
     },
+    homeLit: (v) => {
+      const cls = (v && v.cls) | 0;
+      if (!homeCall || homeCall.round !== gt.round || cls > homeCall.cls) homeCall = { round: gt.round, name: v.name, cls };
+    },
+    lead: (gi) => {
+      const gap = Number(weights.gate.leadVoiceGap);
+      if (gt.time - leadSaidAt < (gap >= 0 ? gap : 8)) return;
+      leadSaidAt = gt.time;
+      say(`Gate ${gi + 1} takes the lead.`, 1);
+    },
+    ten: () => say('Ten seconds.', 2),
     // legend and scoreboard rows flash on the matching action
     charge: (gi, pts, src) => {
       if (src === 'tap' || src === 'share') view.pulse(src);
     },
     join: (m, gi, how) => {
+      if (sound()) sfx.play('join');
       view.pulse('row' + gi);
       if (how === 'pick') view.pulse('pick');
       else if (how === 'tap' || how === 'share') view.pulse(how);
@@ -122,8 +157,14 @@ const gt = new GateTerminal({
         fx.explosion(f.x, f.y, vc, 0.6);
         fx.text(f.x, f.y - 28, 'KO', gateColor(gi), 16);
       }
+      // a short click, throttled so a pile-up of KOs stays one sound
+      if (sound() && sfx.gate('ko', 80)) {
+        sfx.tone(1800, 700, 0.04, 'square', 0.04);
+        sfx.noise(0.03, 0.05, 5000, 2500, 'highpass');
+      }
     },
     gift: (v, gi, n, name, up) => {
+      if (sound()) sfx.play('coin');
       view.pulse('gift');
       if (up) view.pulse('cls' + v.cls);
       if (gi !== null || !(n > 0)) return;
@@ -137,10 +178,31 @@ const gt = new GateTerminal({
     },
     lock: (winner) => {
       proj.clear();
+      slamN = 0;
       view.lock(winner, gateColor(winner));
+      say(`Gate ${winner + 1} locks in.`, 3);
     },
-    slam: (gi) => view.slam(gi, gateColor(gi)),
-    cutscene: (result) => view.cutscene(result),
+    slam: (gi) => {
+      view.slam(gi, gateColor(gi));
+      // low impact per losing gate, a beat apart
+      if (sound()) {
+        const d = 0.14 * slamN++;
+        sfx.tone(90, 40, 0.5, 'sawtooth', 0.16, d);
+        sfx.noise(0.35, 0.18, 1400, 80, 'lowpass', d);
+      }
+    },
+    cutscene: (result) => {
+      view.cutscene(result);
+      if (!result) return;
+      if (result.empty) say('The gate opens with no crew aboard.', 3);
+      else say(`Ascending to ${spoken(result.dest)}, ${spoken(result.era)}.`, 3);
+      if (sound()) {
+        // the warp: a noise sweep on the warp beat (7 of 12 s; at once for an empty crew)
+        const at = result.empty ? 0 : (7 / 12) * Math.max(0, gt.t);
+        sfx.noise(1.4, 0.22, 300, 3200, 'bandpass', at);
+        sfx.tone(70, 40, 1.2, 'sine', 0.18, at);
+      }
+    },
     sync: (label) => {
       const m = Number(weights.gate.syncMul) || 1;
       if (m <= 1) return;
@@ -281,16 +343,52 @@ function setSoundtrack(name) {
   soundtrack.el = a;
   a.play().catch(() => {});
 }
-// Ambient drone (two detuned sines through a lowpass), swells in the cutscene.
+// Music intensity: 0.4 at the start of a round rising to 1 at the bell, a step
+// up in the last 10 s, held at the top through the lock, eased in the cutscene.
+function intensity() {
+  if (gt.phase === 'round') {
+    const R = Math.max(1, Number(weights.gate.roundSeconds) || 90);
+    return clamp(0.4 + 0.6 * (1 - gt.t / R), 0.4, 1) + (gt.t <= 10 ? 0.2 : 0);
+  }
+  return gt.phase === 'lock' ? 1.2 : 0.8;
+}
+function voiceBusy() {
+  try {
+    return voice.ok && !!window.speechSynthesis.speaking;
+  } catch {
+    return false;
+  }
+}
+// Music ducks under the announcer in the cutscene.
+const duck = () => (gt.phase !== 'cutscene' ? 1 : voiceBusy() ? 0.35 : 0.7);
+
+// Frame-driven voice follow-ups (never a timer, so a hot reload cannot replay one).
+function updateVoice() {
+  const c = homeCall;
+  if (!c) return;
+  if (gt.phase !== 'round' || gt.round !== c.round || gt.t <= 10) {
+    homeCall = null;
+    return;
+  }
+  const R = Number(weights.gate.roundSeconds) || 90;
+  if (R - gt.t < 4 || voiceBusy()) return;
+  homeCall = null;
+  say(`${speakable(c.name)}, your gate is lit.`, 1);
+}
+
+// Ambient drone (two detuned sines through a lowpass), follows the round intensity.
 const drone = { g: null, f: null };
 function updateAudio(dt) {
+  updateVoice();
+  const I = intensity();
+  const dk = duck();
   const a = soundtrack.el;
   if (a) {
     if (a.paused && (soundtrack.retry -= dt) <= 0) {
       soundtrack.retry = 2;
       a.play().catch(() => {});
     }
-    const target = weights.audio.soundtrackVolume * weights.audio.master * (gt.phase === 'cutscene' ? 0.55 : 1);
+    const target = weights.audio.soundtrackVolume * weights.audio.master * (0.55 + 0.45 * Math.min(1, I / 1.2)) * dk;
     a.volume = clamp(a.volume + (target - a.volume) * Math.min(1, dt * 3), 0, 1);
   }
   if (!sfx.ready) return;
@@ -312,13 +410,10 @@ function updateAudio(dt) {
     drone.g.connect(sfx.master);
   }
   const on = weights.audio.music && !soundtrack.el;
-  // Task 8 rewires the drone; for now it follows the leader's charge (0..100)
-  const lead = gt.leader();
-  const energy = lead >= 0 ? clamp((100 * gt.chargeOf(lead)) / Math.max(1, Number(weights.gate.chargeGoal) || 1), 0, 100) : 0;
-  const lvl = on ? weights.audio.musicVolume * (0.25 + 0.35 * (energy / 100) + (gt.phase === 'cutscene' ? 0.5 : gt.phase === 'lock' ? 0.25 : 0)) : 0;
+  const lvl = on ? weights.audio.musicVolume * I * dk : 0;
   const now = sfx.ctx.currentTime;
   drone.g.gain.setTargetAtTime(lvl * 0.5, now, 0.4);
-  drone.f.frequency.setTargetAtTime(gt.phase === 'cutscene' ? 1400 : 300 + energy * 6, now, 0.5);
+  drone.f.frequency.setTargetAtTime(gt.phase === 'cutscene' ? 1400 : 300 + 700 * (I - 0.4), now, 0.5);
 }
 
 // ---------------------------------------------------------------- bloom (CPU)
@@ -448,9 +543,25 @@ async function boot() {
   if (serverMode) {
     if (!preview) setInterval(() => socket.emit('status', { ...gt.status(), fps: Math.round(fps), res: `${world.width}x${world.height}`, audio: sfx.ready, perf: perfSummary(), quality: quality.level }), 1000);
   } else {
-    // offline demo: a small crowd that picks gates and sends gifts
-    mock.chaos(params.get('chaos') || 'low');
-    setInterval(() => mock.chat(null, String(1 + Math.floor(Math.random() * 13))), 1800);
+    // offline demo crowd, through the same normalizer as live events:
+    // picks of a lit gate every 1.8 s, taps every 0.7 s, a gift every 9 s.
+    // ?chaos=low|medium|extreme adds the mock chaos crowd on top.
+    if (params.get('chaos')) mock.chaos(params.get('chaos'));
+    const DEMO_GIFTS = [['rose', 5], ['finger', 3], ['doughnut', 1], ['hearts', 1], ['galaxy', 1]];
+    let demoGift = 0;
+    setInterval(() => {
+      const lit = gt.lit;
+      if (!lit.length) return;
+      const gi = lit[Math.floor(Math.random() * lit.length)];
+      const r = Math.random();
+      const key = (gt.gates[gi] && gt.gates[gi].keys && gt.gates[gi].keys[0]) || '';
+      mock.chat(null, r < 0.15 && key ? key : r < 0.3 ? `gate ${gi + 1}` : String(gi + 1));
+    }, 1800);
+    setInterval(() => mock.likes(null, 4 + Math.floor(Math.random() * 16)), 700);
+    setInterval(() => {
+      const [key, n] = DEMO_GIFTS[demoGift++ % DEMO_GIFTS.length];
+      mock.gift(key, null, n);
+    }, 9000);
   }
   last = performance.now();
   requestAnimationFrame(frame);

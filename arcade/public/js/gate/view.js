@@ -40,6 +40,7 @@ export class GateView {
     this.banners = [];
     this.flash = Object.create(null); // legend / scoreboard row key -> flash 1..0 (pulse())
     this.fitE = []; // scratch for fit()
+    this.fitG = [];
     this.hudA = 1; // HUD alpha this frame (dims in the cutscene)
     this.motes = [];
     this.moteBatch = new Map(); // colour -> Path2D per alpha step, rebuilt each frame
@@ -786,21 +787,26 @@ export class GateView {
   // Cached text (TEXT) laid out in a row and squeezed horizontally, never
   // shrunk, when it would run past maxW. parts: [[str, font, size, color], ...].
   // align 'left' | 'center' | 'right' at x; y is the vertical centre.
+  // parts: [text, font, size, color, gapAfter?]; gapAfter is extra space in design px
   fit(ctx, parts, x, y, maxW, align = 'left', outline = 0) {
     let tw = 0;
     const es = this.fitE;
+    const gaps = this.fitG;
     es.length = 0;
-    for (const [str, font, size, color] of parts) {
+    gaps.length = 0;
+    for (const [str, font, size, color, gap] of parts) {
       const e = TEXT.get(str, font, size, color, outline, '#05030c');
       es.push(e);
-      tw += e.w - outline * 2 - 4;
+      gaps.push(gap > 0 ? gap : 0);
+      tw += e.w - outline * 2 - 4 + (gap > 0 ? gap : 0);
     }
     const sx = tw > maxW ? maxW / tw : 1;
     let cx = align === 'left' ? x : align === 'right' ? x - tw * sx : x - (tw * sx) / 2;
-    for (const e of es) {
+    for (let i = 0; i < es.length; i++) {
+      const e = es[i];
       const pad = outline + 2;
       ctx.drawImage(e.cv, cx - pad * sx, y - e.h / 2, e.w * sx, e.h);
-      cx += (e.w - pad * 2) * sx;
+      cx += (e.w - pad * 2 + gaps[i]) * sx;
     }
     return tw * sx;
   }
@@ -823,7 +829,9 @@ export class GateView {
     this.drawLegend(ctx, gt, gw);
     ctx.globalAlpha = 1;
     const countdown = gt.phase === 'round' && gt.t > 0 && gt.t <= 10;
-    this.drawBanners(ctx, dt, countdown ? 470 : GY - 6);
+    // cutscene: below the card (y 300-560) and the helpers (y 620-720), left of the buttons
+    if (cut) this.drawBanners(ctx, dt, 762, 340, 500);
+    else this.drawBanners(ctx, dt, countdown ? 470 : GY - 6);
     if (countdown) this.drawCountdown(ctx, gt);
     if (cut) this.drawCutCard(ctx, gt, cut);
     if (extra.safe) this.drawSafe(ctx);
@@ -1036,13 +1044,14 @@ export class GateView {
       const cw = 560 / n;
       for (let i = 0; i < n; i++) {
         const name = String(helpers[i].name || '').toUpperCase();
-        this.fit(ctx, [[`${i + 1} `, ORB(900, 18), 18, gc], [name, ORB(900, 20), 20, '#ffffff']], 60 + cw * (i + 0.5), 688, cw - 20, 'center', 3);
+        this.fit(ctx, [[String(i + 1), ORB(900, 18), 18, gc, 12], [name, ORB(900, 20), 20, '#ffffff']], 60 + cw * (i + 0.5), 688, cw - 20, 'center', 3);
       }
       ctx.restore();
     }
   }
 
-  drawBanners(ctx, dt, by) {
+  // bx / bw: centre and max width (the cutscene moves banners below the card, x 80-600)
+  drawBanners(ctx, dt, by, bx = GX, bw = 560) {
     const b = this.banners[0];
     if (!b) return;
     b.t += dt;
@@ -1054,22 +1063,22 @@ export class GateView {
     const s = 0.85 + 0.15 * easeOutBack(Math.min(1, b.t * 3));
     ctx.save();
     ctx.globalAlpha = a;
-    ctx.translate(GX, by);
+    ctx.translate(bx, by);
     ctx.scale(s, s);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.font = ORB(900, 24);
     ctx.lineWidth = 6;
     ctx.strokeStyle = '#05030c';
-    ctx.strokeText(b.text, 0, 0, 560);
+    ctx.strokeText(b.text, 0, 0, bw);
     ctx.fillStyle = b.color;
-    ctx.fillText(b.text, 0, 0, 560);
+    ctx.fillText(b.text, 0, 0, bw);
     if (b.sub) {
       ctx.font = ORB(700, 15);
       ctx.lineWidth = 5;
-      ctx.strokeText(b.sub, 0, 30, 560);
+      ctx.strokeText(b.sub, 0, 30, bw);
       ctx.fillStyle = '#ffffff';
-      ctx.fillText(b.sub, 0, 30, 560);
+      ctx.fillText(b.sub, 0, 30, bw);
     }
     ctx.restore();
   }
