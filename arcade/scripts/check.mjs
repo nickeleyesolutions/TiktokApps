@@ -947,6 +947,35 @@ console.log('gate terminal');
   });
 }
 
+console.log('chat bot wording');
+{
+  const { buildGateMessages } = await import('../src/chatbot.js');
+  const w = clone(DEFAULT_WEIGHTS);
+  const long = w.gate.gates.reduce((a, g) => (g.name.length > a.name.length ? g : a));
+  const s = { mode: 'gate', phase: 'cutscene', round: 12, t: 9, lit: [{ gate: 3, dest: long.name, era: long.era, charge: 40, fighters: 9, kos: 3 }, { gate: 7, dest: 'X', era: 'Y', charge: 20, fighters: 2, kos: 0 }, { gate: 11, dest: 'Z', era: 'W', charge: 5, fighters: 0, kos: 0 }], leader: 3, trailing: 11, sync: '', timeMsg: 'TIME TO MANIFEST', last: { round: 11, gate: 3, dest: long.name, era: long.era, fighters: 9, helpers: ['averyveryverylongname1', 'averyveryverylongname2', 'averyveryverylongname3'] }, ascended: 40 };
+  test('chat bot: gate lines are short, gift is mentioned once, no banned words', () => {
+    for (const phase of ['round', 'lock', 'cutscene']) {
+      const msgs = buildGateMessages({ ...s, phase }, w);
+      assert.ok(msgs.length > 0);
+      for (const m of msgs) {
+        assert.ok(m.text.length <= 150, m.text);
+        assert.ok(!/\b(bet|jackpot|raffle|lottery|ticket|payment|donate)\b/i.test(m.text), m.text);
+        assert.ok(!/gift[^.]*\bto win\b/i.test(m.text), m.text);
+      }
+      assert.ok(msgs.filter((m) => /gift|coin/i.test(m.text)).length <= 1);
+    }
+    // the new round lines (interface of Task 9)
+    const cut = buildGateMessages(s, w);
+    const win = cut.find((m) => m.prio === 3);
+    assert.ok(win && win.text.startsWith(`Round 11: Gate 3 (${long.name.toUpperCase()}) wins`), JSON.stringify(cut));
+    const rnd = buildGateMessages({ ...s, phase: 'round', last: { ...s.last, round: 5 } }, w);
+    assert.ok(!rnd.some((m) => m.prio === 3), 'an old result is not announced again');
+    const lit = rnd.find((m) => m.prio === 2);
+    assert.ok(lit && lit.text.startsWith('Gates 3, 7 and 11 are lit (9s left).'), JSON.stringify(rnd));
+    assert.ok(!rnd.some((m) => / $/.test(m.text)));
+  });
+}
+
 // ------------------------------------------------------ tiktok bridge retry policy
 console.log('tiktok bridge');
 {

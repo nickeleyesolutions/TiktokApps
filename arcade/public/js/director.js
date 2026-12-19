@@ -60,18 +60,65 @@ socket.on('status', (s) => {
   $('meta').textContent = `D${s.dimension || 1} (${s.energy || 0} energy)${s.rift && s.rift.phase ? ' | rift ' + s.rift.type + ' ' + s.rift.phase + ' ' + s.rift.A + '/' + s.rift.B + ' of ' + s.rift.goal : s.rift ? ' | next rift ' + s.rift.next + 's' : ''} | round ${s.round} ${s.phase}${s.cine ? ' [' + s.cine + ']' : ''} | ${s.fps} fps @ ${s.res} | post ${s.post ? 'on' : 'off'} | sound ${s.audio ? 'on' : 'off (click the stage once)'} | seekers ${s.proj} | particles ${s.parts}${s.perf ? ' | cpu ' + s.perf.total + ' ms (battle ' + s.perf.world + ', hud ' + s.perf.hud + ')' : ''}${s.quality ? ' | auto-quality ' + s.quality : ''}${s.happyHour ? ' | happy hour ' + s.happyHour + 's' : ''}${s.boss ? ' | boss ' + s.boss.hp : ''}${s.crowd && s.crowd.poll ? ' | vote ' + s.crowd.poll.t + 's ' + s.crowd.poll.opts.map((o) => o[0] + ' ' + o[1]).join(', ') : ''}${s.crowd ? ' | goals ' + s.crowd.goals.map((g) => g[0] + ' ' + g[1] + '/' + g[2]).join(', ') : ''}`;
 });
 
-// ---------------------------------------------------------- gate terminal
+// ---------------------------------------------------------- ascension time (/gate)
+let lastGate = null;
+let lastGateAt = 0;
+const clock = (t) => `${Math.floor((Number(t) || 0) / 60)}:${String((Number(t) || 0) % 60).padStart(2, '0')}`;
+function renderGate() {
+  const g = lastGate;
+  if (!g) return;
+  const lit = Array.isArray(g.lit) ? g.lit : [];
+  const col = (k) => lit.map((l) => l[k]).join('/');
+  const last = g.last;
+  const helpers = last && Array.isArray(last.helpers) && last.helpers.length ? ` (${last.helpers.join(', ')})` : '';
+  const parts = [
+    `round ${g.round}`,
+    `${g.phase} ${clock(g.t)}`,
+    `lit ${col('gate') || '-'}`,
+    `charge ${col('charge') || '-'}`,
+    `fighters ${col('fighters') || '-'}`,
+    `leader ${g.leader || '-'}`,
+    last ? `last: gate ${last.gate} \u2192 ${String(last.dest || '').toUpperCase()}${helpers}` : 'last: none yet',
+    `${g.fps} fps @ ${g.res}${g.perf ? ' cpu ' + g.perf.total + ' ms' : ''}`,
+    `seen ${Math.round((Date.now() - lastGateAt) / 1000)}s ago`,
+  ];
+  if (g.sync) parts.push(`SYNC ${g.sync}`);
+  if (g.audio === false) parts.push('sound off (click the stage once)');
+  $('gateMeta').textContent = parts.join(' \u00b7 ');
+}
 socket.on('gate', (g) => {
-  const phase = g.phase === 'boarding' ? `gate ${g.gate} ${g.dest} departs in ${g.t}s` : `${g.phase} gate ${g.gate} ${g.dest}`;
-  $('gateMeta').textContent = `${phase} | line ${g.line} | portal ${g.strength}% ${g.tier} (${g.capacity} seats) | crossed ${g.traveled}${g.sync ? ' | SYNC ' + g.sync : ''}${g.charter ? ' | charter gate ' + g.charter : ''} | ${g.fps} fps @ ${g.res}${g.perf ? ' | cpu ' + g.perf.total + ' ms' : ''} | sound ${g.audio ? 'on' : 'off (click the stage once)'}${g.front && g.front.length ? ' | next: ' + g.front.slice(0, 3).join(', ') : ''}`;
+  lastGate = g;
+  lastGateAt = Date.now();
+  renderGate();
 });
-$('gPick').onclick = () => api.mock({ kind: 'chat', text: '7' });
+setInterval(renderGate, 1000);
+// up to 3 gate numbers 1-13, deduped (the same rule as the owner command !light)
+function parseGates(text) {
+  const out = [];
+  for (const a of String(text).split(/[\s,]+/)) {
+    const n = Number(a);
+    if (Number.isInteger(n) && n >= 1 && n <= 13 && !out.includes(n)) out.push(n);
+    if (out.length === 3) break;
+  }
+  return out;
+}
+$('gPick').onclick = () => {
+  const first = lastGate && Array.isArray(lastGate.lit) && lastGate.lit[0];
+  api.mock({ kind: 'chat', text: String((first && first.gate) || 7) });
+};
+$('gLikes').onclick = () => api.mock({ kind: 'likes', n: 500 });
+$('gShare').onclick = () => api.mock({ kind: 'share' });
 $('gRose').onclick = () => api.mock({ kind: 'gift', gift: 'rose', n: 1 });
 $('gGalaxy').onclick = () => api.mock({ kind: 'gift', gift: 'galaxy', n: 1 });
 $('gLion').onclick = () => api.mock({ kind: 'gift', gift: 'lion', n: 1 });
-$('gLikes').onclick = () => api.mock({ kind: 'likes', n: 500 });
-$('gDepart').onclick = () => api.cmd({ type: 'gate:depart' });
-$('gClear').onclick = () => confirm('Remove everyone from the boarding line?') && api.cmd({ type: 'gate:clear' });
+$('gRound').onclick = () => api.cmd({ type: 'gate:round' });
+$('gEnd').onclick = () => api.cmd({ type: 'gate:end' });
+$('gSkip').onclick = () => api.cmd({ type: 'gate:skip' });
+$('gClear').onclick = () => confirm('Remove everyone from all crews?') && api.cmd({ type: 'gate:clear' });
+$('gLightBtn').onclick = () => {
+  const gates = parseGates($('gLight').value);
+  if (gates.length) api.cmd({ type: 'gate:light', gates });
+};
 $('gTimeBtn').onclick = () => {
   const t = $('gTime').value.trim().toUpperCase().slice(0, 32);
   if (!t) return;

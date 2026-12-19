@@ -25,24 +25,46 @@ const REPEAT_MS = 10 * 60 * 1000;
 const MAX_LEN = 150;
 const fmt = (n) => (n >= 10000 ? Math.round(n / 1000) + 'K' : n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, '') + 'K' : String(Math.round(n)));
 
-// Chat lines for the Gate Terminal page (/gate). Passes and classes are on-screen
-// effects; the wording never promises anything outside the game, and only one
-// rotating line mentions gifts at all (TikTok's LIVE Monetization Guidelines list
-// "mechanically and repeatedly" soliciting Gifts under gift baiting).
+// Cut to MAX_LEN on a word boundary (a long destination or helper name must not
+// leave half a word at the end of a chat line).
+function cut(text) {
+  const t = String(text);
+  if (t.length <= MAX_LEN) return t;
+  const head = t.slice(0, MAX_LEN + 1);
+  const sp = head.lastIndexOf(' ');
+  return (sp > 40 ? head.slice(0, sp) : t.slice(0, MAX_LEN)).replace(/[\s,;:]+$/, '');
+}
+
+// "3, 7 and 11" / "3, 7 or 11"
+const joinList = (a, last) => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} ${last} ${a[a.length - 1]}`);
+
+// Chat lines for the Ascension Time page (/gate): 90 s crew rounds. Crews, charge
+// and badges are on-screen effects; the wording never promises anything outside
+// the game, and exactly one rotating line mentions gifts (TikTok's LIVE
+// Monetization Guidelines list "mechanically and repeatedly" soliciting Gifts
+// under gift baiting). It describes what a gift does, never "gift to win".
 export function buildGateMessages(s, w) {
   const out = [];
-  const add = (text, prio = 1) => out.push({ text: text.slice(0, MAX_LEN), prio });
+  const add = (text, prio = 1) => out.push({ text: cut(text), prio });
   const g = (w && w.gate) || {};
-  const th = g.classes || [1, 10, 100, 1000, 10000];
-  // sync minutes and charters show on screen only: a timed gift call in chat would
-  // be a second gift line (see the rule above)
-  if (s.charter) add(`Gate ${s.charter} is chartered and departs next with every seat open.`, 3);
-  if (s.phase === 'boarding' && s.t <= 20 && s.dest) add(`Gate ${s.gate} to ${s.dest} (${s.era}) departs in ${s.t}s. Type ${s.gate} in chat to pick it.`, 2);
-  if (s.line > 0 && s.capacity < s.line) add(`${s.line} travelers in line, ${s.capacity} seats per departure. Taps and shares raise the portal and add seats for everyone.`, 2);
-  add(`Welcome to ${String(g.title || 'the GATE TERMINAL').toUpperCase()}! Type a number 1 to 13 to pick your destination. Every gate and era is on the board.`);
-  add(`Any gift shows an on-screen pass: Pilgrim ${fmt(th[0])}+ coins, Voyager ${fmt(th[1])}+, First Class ${fmt(th[2])}+, Archangel ${fmt(th[3])}+ boards first, Ark Commander ${fmt(th[4])}+ ${g.charter !== false ? 'charters a gate' : 'too'}.`);
-  add(`Portal at ${s.strength || 0}% (${s.tier || 'FLICKER'}). Taps and shares raise it for everyone. More strength = more seats on every departure.`);
-  if (s.timeMsg) add(`The clock says: ${s.timeMsg}. What time is it where you are? Pick your era: type 1 to 13.`);
+  const lit = Array.isArray(s.lit) ? s.lit.filter((l) => l && l.gate) : [];
+  const last = s.last;
+  // a fresh result: the round that just ended, or the cutscene playing now
+  if (last && last.gate && (last.round === s.round - 1 || s.phase === 'cutscene')) {
+    const helpers = (Array.isArray(last.helpers) ? last.helpers : []).filter(Boolean).slice(0, 3);
+    const dest = String(last.dest || '').toUpperCase();
+    add(`Round ${last.round}: Gate ${last.gate}${dest ? ` (${dest})` : ''} wins and warps to ${last.era || 'a new era'}.${helpers.length ? ` Top helpers: ${helpers.join(', ')}.` : ''}`, 3);
+  }
+  if (s.phase === 'round' && lit.length) {
+    const nums = lit.map((l) => l.gate);
+    add(`Gates ${joinList(nums, 'and')} are lit (${s.t}s left). Type ${joinList(nums, 'or')} to join a crew. A tap joins the crew that is behind.`, 2);
+  }
+  add(`Welcome to ${g.title || 'ASCENSION TIME'}! Type a lit gate number to join a crew and fight for it.`);
+  add("Taps, chat, shares and knockouts charge your crew's gate.");
+  // the single gift line (sync minutes show on screen only: a timed gift call in
+  // chat would be a second gift line)
+  add('Gifts launch seekers for your crew and raise your on-screen badge.');
+  if (s.timeMsg) add(`The clock says: ${s.timeMsg}. What time is it where you are?`);
   return out;
 }
 
