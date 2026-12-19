@@ -138,7 +138,7 @@ export const DEFAULT_WEIGHTS = {
   hud: { safeZones: false, feed: true, damageNumbers: true, names: true },
   owners: { usernames: [], allowModerators: true, trustAnchor: true, prefix: '!' },
   dev: { autoHotReload: false },
-  // Gate Terminal (/gate): pick a gate in chat, any gift is a ticket, class by coins.
+  // Gate Terminal (/gate): 90 s rounds, lit gates' crews fight and charge, the leader locks.
   gate: {
     enabled: true,
     title: 'ASCENSION TIME', // show name: clock header, page title, chat bot welcome
@@ -149,27 +149,40 @@ export const DEFAULT_WEIGHTS = {
     mottoRef: 'LUKE 6:38 (KJV)',
     portrait: '', // an uploaded image in public/assets, shown as the guardian hologram
     portraitName: 'ARCHANGEL-12',
-    firstDepart: 30,
-    departEvery: 45, // boarding countdown between departures (s)
-    dialSeconds: 7,
-    openSeconds: 9,
-    standbyOpenSeconds: 3,
-    closeSeconds: 2,
-    charter: true, // an ARK COMMANDER ticket makes its gate depart next, at full strength
-    charterSeconds: 8,
-    classes: [1, 10, 100, 1000, 10000], // min coins: PILGRIM, VOYAGER, FIRST CLASS, ARCHANGEL, ARK COMMANDER
-    tiers: [0, 20, 45, 70, 95], // strength %: FLICKER, STABLE, RADIANT, SERAPHIC, OPEN HEAVEN
-    capacity: [3, 5, 8, 12, 40], // seats per departure at each strength tier
-    strengthPerCoin: 1.2,
-    strengthExp: 0.6, // strength = perCoin * coins^exp (sublinear, like gift power)
-    perLike: 0.01,
-    perShare: 2,
-    perFollow: 3,
-    decayPerSec: 0.25,
+    classes: [1, 10, 100, 1000, 10000], // min session coins: PILGRIM, VOYAGER, FIRST CLASS, ARCHANGEL, ARK COMMANDER (badge only)
     syncTimes: ['11:11', '12:12', '1:11', '2:22', '3:33', '4:44', '5:55', '10:10'],
-    syncMul: 2, // gifts charge the portal double during a sync minute
-    maxLine: 60,
-    seats: 8, // chairs drawn in the boarding lounge
+    syncMul: 2, // gifts charge double during a sync minute
+    // Rounds: litCount gates light, crews fight and charge, the leader locks, then a cutscene.
+    roundSeconds: 90,
+    litCount: 3,
+    lockSeconds: 3,
+    cutsceneSeconds: 12,
+    emptyCutsceneSeconds: 5, // winning gate with no real crew members
+    // Free-action charge into the actor's crew gate
+    perTap: 0.4,
+    perChat: 3,
+    chatCooldown: 3, // s between charged chat lines per viewer
+    perShare: 15,
+    perFollow: 10, // first follow per viewer per session
+    perKO: 4,
+    // Gift charge: delta * chargePerCoin * coins^chargeExp, then per gate per round G / (1 + G / giftSoftCap)
+    chargePerCoin: 6,
+    chargeExp: 0.6,
+    giftSoftCap: 120,
+    chargeGoal: 300, // "full energy" for bars and portal intensity
+    seekerSteps: [[1, 1], [10, 3], [100, 6], [1000, 12], [10000, 24]], // [min coins, seekers per gift]
+    seekerDamage: 6,
+    maxVolley: 48,
+    // Fight
+    minFighters: 3, // wardens fill each lit gate up to this
+    maxFightersPerCrew: 12, // on screen per crew; the rest wait in reserve
+    fighterHp: 30,
+    fighterDamage: 6,
+    attackSeconds: 1.6,
+    attackTravel: 0.35,
+    respawnSeconds: 3,
+    helperWeights: { taps: 1, chats: 3, kos: 5 }, // cutscene top helpers; coins never count
+    leadVoiceGap: 8, // s between "takes the lead" voice lines
     voice: true,
     gates: [
       { name: 'EDEN', era: 'BEFORE TIME', keys: ['eden', 'garden'], color: '#5effc8' },
@@ -318,14 +331,17 @@ export const SCHEMA = [
   { group: 'Audience', path: 'bot.chat', label: 'TikTok chat bot (needs server setup)', type: 'toggle' },
   { group: 'Audience', path: 'bot.chatEverySeconds', label: 'Chat bot every (s)', min: 45, max: 600, step: 15 },
   { group: 'Gate', path: 'gate.enabled', label: 'Gate Terminal running (/gate)', type: 'toggle' },
-  { group: 'Gate', path: 'gate.departEvery', label: 'Departure every (s)', min: 20, max: 180, step: 5 },
-  { group: 'Gate', path: 'gate.dialSeconds', label: 'Dial sequence (s)', min: 3, max: 15, step: 0.5 },
-  { group: 'Gate', path: 'gate.openSeconds', label: 'Gate open (s)', min: 4, max: 20, step: 1 },
-  { group: 'Gate', path: 'gate.decayPerSec', label: 'Portal strength drain (%/s)', min: 0, max: 2, step: 0.05 },
-  { group: 'Gate', path: 'gate.strengthPerCoin', label: 'Strength per coin', min: 0.2, max: 5, step: 0.1 },
-  { group: 'Gate', path: 'gate.perLike', label: 'Strength per like', min: 0, max: 0.1, step: 0.005 },
+  { group: 'Gate', path: 'gate.roundSeconds', label: 'Round length (s)', min: 30, max: 180, step: 5 },
+  { group: 'Gate', path: 'gate.cutsceneSeconds', label: 'Cutscene (s)', min: 5, max: 20, step: 1 },
+  { group: 'Gate', path: 'gate.perTap', label: 'Charge per tap', min: 0, max: 3, step: 0.05 },
+  { group: 'Gate', path: 'gate.perChat', label: 'Charge per chat line', min: 0, max: 20, step: 0.5 },
+  { group: 'Gate', path: 'gate.perShare', label: 'Charge per share', min: 0, max: 60, step: 1 },
+  { group: 'Gate', path: 'gate.perKO', label: 'Charge per KO', min: 0, max: 20, step: 0.5 },
+  { group: 'Gate', path: 'gate.chargePerCoin', label: 'Gift charge per coin', min: 0, max: 20, step: 0.5 },
+  { group: 'Gate', path: 'gate.giftSoftCap', label: 'Gift charge soft cap', min: 20, max: 600, step: 10 },
+  { group: 'Gate', path: 'gate.chargeGoal', label: 'Full energy (charge)', min: 50, max: 1500, step: 25 },
+  { group: 'Gate', path: 'gate.maxFightersPerCrew', label: 'Fighters on screen per crew', min: 3, max: 20, step: 1 },
   { group: 'Gate', path: 'gate.syncMul', label: 'Sync minute gift multiplier', min: 1, max: 4, step: 0.5 },
-  { group: 'Gate', path: 'gate.charter', label: 'Ark Commander charters the gate', type: 'toggle' },
   { group: 'Gate', path: 'gate.voice', label: 'Gate announcer voice', type: 'toggle' },
   { group: 'Stream', path: 'audio.master', label: 'Volume', min: 0, max: 1, step: 0.05 },
   { group: 'Stream', path: 'audio.tts', label: 'TTS announcer', type: 'toggle' },

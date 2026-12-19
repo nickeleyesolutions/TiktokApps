@@ -361,7 +361,7 @@ passed += 2;
 // ------------------------------------------------------ gate terminal rules
 console.log('gate terminal');
 {
-  const { GateTerminal, classFor, tierFor, syncLabel } = await import('../public/js/gate/rules.js');
+  const { GateTerminal, classFor, syncLabel } = await import('../public/js/gate/rules.js');
   const mk = (over = {}) => {
     const w = deepMerge(clone(DEFAULT_WEIGHTS), { gate: over });
     const log = [];
@@ -373,6 +373,8 @@ console.log('gate terminal');
   const u = (id) => ({ id, uid: id, name: id, avatar: '' });
   const gift = (id, coins, delta = 1) => ({ type: 'gift', user: u(id), gift: { id: 'x', name: 'G', coins, streakable: delta > 1 }, delta, total: delta });
   const chat = (id, text) => ({ type: 'chat', user: u(id), text });
+  const like = (id, n) => ({ type: 'like', user: u(id), count: n });
+  const share = (id) => ({ type: 'share', user: u(id) });
   const run = (gt, secs) => {
     for (let i = 0; i < secs * 20; i++) gt.update(0.05);
   };
@@ -387,242 +389,134 @@ console.log('gate terminal');
     assert.equal(gt.parseChoice('0'), -1);
     assert.equal(gt.parseChoice('hello'), -1);
   });
-  test('gate: class follows coin thresholds and gifts upgrade one ticket', () => {
-    const { gt, w, log } = mk();
+  test('gate: badge class follows coin thresholds; sync minutes on a 12-hour clock', () => {
+    const { gt, w, setNow } = mk();
     assert.equal(classFor(1, w.gate), 0);
     assert.equal(classFor(99, w.gate), 1);
     assert.equal(classFor(100, w.gate), 2);
     assert.equal(classFor(29999, w.gate), 4);
-    gt.handle(chat('kat', '5'));
-    gt.handle(gift('kat', 1, 5));
-    gt.handle(gift('kat', 1, 6)); // streak continues: 11 coins
-    assert.equal(gt.line.length, 1, 'one ticket per viewer');
-    assert.equal(gt.line[0].gate, 4);
-    assert.equal(gt.line[0].coins, 11);
-    assert.equal(gt.line[0].cls, 1);
-    assert.ok(log.some((l) => l[0] === 'ticket' && l[2] === true), 'upgrade announced');
-    gt.handle({ ...gift('kat', 1, 0), delta: 0 });
-    assert.equal(gt.line[0].coins, 11, 'streak end adds nothing');
-  });
-  test('gate: changing gate in chat moves an existing ticket', () => {
-    const { gt } = mk();
-    gt.handle(gift('z', 1));
-    gt.handle(chat('z', '9'));
-    assert.equal(gt.line[0].gate, 8);
-  });
-  test('gate: archangel boards first, departure takes only that gate, capacity by tier', () => {
-    const { gt, w } = mk({ firstDepart: 1 });
-    for (let i = 0; i < 6; i++) {
-      gt.handle(chat('p' + i, '2'));
-      gt.handle(gift('p' + i, 1));
-    }
-    gt.handle(chat('angel', '4'));
-    gt.handle(gift('angel', 1000));
-    assert.equal(gt.nextGate(), 3, 'archangel gate departs next');
-    gt.strength = 0; // FLICKER: 3 seats
-    gt.update(0); // settle tier
-    run(gt, 1 + w.gate.dialSeconds + 0.2);
-    assert.equal(gt.phase, 'open');
-    assert.equal(gt.departing.gate, 3);
-    assert.deepEqual(gt.departing.passengers.map((p) => p.id), ['angel']);
-    run(gt, w.gate.openSeconds + w.gate.closeSeconds + 0.2);
-    assert.equal(gt.phase, 'boarding');
-    assert.equal(gt.arrivals[0].name, 'angel');
-    // next: gate 2 (pointer moved past 4, wraps to the first gate with passengers)
-    assert.equal(gt.nextGate(), 1);
-    gt.command({ type: 'gate:depart' });
-    gt.strength = 0;
-    run(gt, w.gate.dialSeconds + 0.2);
-    assert.equal(gt.departing.passengers.length, w.gate.capacity[0], 'seats limited by strength tier');
-    assert.equal(gt.line.length, 6 - w.gate.capacity[0], 'the rest keep their place');
-  });
-  test('gate: ark commander charters the gate at full strength, unlimited seats', () => {
-    const { gt, w, log } = mk({ capacity: [3, 3, 3, 3, 3] });
-    for (let i = 0; i < 20; i++) {
-      gt.handle(chat('q' + i, '11'));
-      gt.handle(gift('q' + i, 1));
-    }
-    gt.handle(chat('whale', '11'));
-    gt.handle(gift('whale', 29999));
-    assert.equal(gt.charter, 10);
-    assert.equal(Math.round(gt.strength), 100);
-    assert.ok(gt.t <= w.gate.charterSeconds);
-    assert.ok(log.some((l) => l[0] === 'charter'));
-    run(gt, w.gate.charterSeconds + w.gate.dialSeconds + 0.3);
-    assert.equal(gt.departing.passengers.length, 21, 'charter takes everyone at that gate, past the 3-seat cap');
-    assert.equal(gt.departing.passengers[0].id, 'whale');
-    assert.equal(gt.status().charter, 11);
-  });
-  test('gate: a second ark commander queues, then charters after the first leaves', () => {
-    const { gt, w, log } = mk();
-    gt.handle(chat('w1', '3'));
-    gt.handle(gift('w1', 29999));
-    gt.handle(chat('w2', '8'));
-    gt.handle(gift('w2', 29999));
-    assert.equal(gt.charter, 2);
-    assert.ok(log.some((l) => l[0] === 'charter' && l[1].id === 'w2' && l[2] === true), 'queued charter announced as queued');
-    run(gt, w.gate.charterSeconds + w.gate.dialSeconds + w.gate.openSeconds + 0.3);
-    assert.equal(gt.phase, 'close');
-    assert.equal(gt.charter, 7, 'queued charter takes over');
-    run(gt, w.gate.closeSeconds + 0.2);
-    assert.ok(gt.t <= w.gate.charterSeconds + 0.01, 'and departs soon');
-  });
-  test('gate: a charter bought while its gate is open (and full) survives the close', () => {
-    const { gt, w } = mk({ firstDepart: 1, capacity: [1, 1, 1, 1, 1] });
-    gt.handle(chat('a', '3'));
-    gt.handle(gift('a', 1));
-    run(gt, 1 + w.gate.dialSeconds + 0.2);
-    assert.equal(gt.phase, 'open');
-    gt.handle(chat('whale', '3'));
-    gt.handle(gift('whale', 29999));
-    assert.ok(!gt.departing.passengers.some((p) => p.id === 'whale'), 'no seat left');
-    assert.equal(gt.charter, 2);
-    run(gt, w.gate.openSeconds + w.gate.closeSeconds + 0.3);
-    assert.equal(gt.phase, 'boarding');
-    assert.equal(gt.charter, 2, 'charter kept');
-    assert.ok(gt.t <= w.gate.charterSeconds + 0.01);
-    run(gt, w.gate.charterSeconds + w.gate.dialSeconds + 0.2);
-    assert.equal(gt.departing.gate, 2);
-    assert.ok(gt.departing.passengers.some((p) => p.id === 'whale'));
-  });
-  test('gate: host !dial is a priority dial, not reported as an ark charter', () => {
-    const { gt } = mk();
-    gt.command({ type: 'gate:dial', n: 5 });
-    assert.equal(gt.nextGate(), 4);
-    assert.equal(gt.status().charter, null);
-    assert.equal(gt.status().priority, 5);
-  });
-  test('gate: loose keyword chat keeps a held seat; exact picks move it and the charter follows', () => {
-    const { gt } = mk();
-    gt.handle(chat('w', '11'));
-    gt.handle(gift('w', 29999));
-    gt.handle(chat('w', 'omg this is heaven'));
-    assert.equal(gt.line[0].gate, 10, 'sentence with a gate word does not move the seat');
-    assert.equal(gt.charter, 10);
-    gt.handle(chat('w', 'moon'));
-    assert.equal(gt.line[0].gate, gt.parseChoice('moon'));
-    assert.equal(gt.charter, gt.line[0].gate, 'charter follows its holder');
-    gt.handle(chat('w', '2'));
-    assert.equal(gt.charter, 1);
-  });
-  test('gate: strength is sublinear, capped, drains, and likes add a little', () => {
-    const { gt, w } = mk();
-    gt.handle(gift('a', 1));
-    const one = gt.strength;
-    gt.strength = 0;
-    gt.handle(gift('b', 100));
-    assert.ok(gt.strength < one * 100 && gt.strength > one, 'sublinear');
-    gt.handle(gift('c', 100000));
-    assert.equal(gt.strength, 100, 'capped');
-    run(gt, 10);
-    assert.ok(Math.abs(gt.strength - (100 - 10 * w.gate.decayPerSec)) < 0.01, 'drains');
-    gt.strength = 0;
-    gt.handle({ type: 'like', user: u('l'), count: 100 });
-    assert.ok(Math.abs(gt.strength - 100 * w.gate.perLike) < 1e-9);
-    assert.equal(tierFor(96, w.gate), 4);
-  });
-  test('gate: sync minutes on a 12-hour clock double gift charge', () => {
-    const { gt, w, setNow } = mk();
     assert.equal(syncLabel(new Date(2026, 0, 1, 23, 11), w.gate), '11:11');
     assert.equal(syncLabel(new Date(2026, 0, 1, 14, 22), w.gate), '2:22');
     assert.equal(syncLabel(new Date(2026, 0, 1, 14, 23), w.gate), '');
     setNow(new Date(2026, 0, 1, 11, 11, 30));
     gt.update(0.05);
     assert.equal(gt.sync, '11:11');
-    gt.handle(gift('s', 1));
-    assert.ok(Math.abs(gt.strength - gt.giftPoints(1) * w.gate.syncMul) < 1e-9);
   });
-  test('gate: a pass bought while a gate is open boards it if seats are left; no-pick passes default to it', () => {
-    const { gt, w, log } = mk({ firstDepart: 1 });
-    gt.handle(chat('a', '6'));
-    gt.handle(gift('a', 1));
-    gt.strength = 0; // 3 seats
-    run(gt, 1 + w.gate.dialSeconds + 0.2);
-    assert.equal(gt.phase, 'open');
-    assert.equal(gt.departing.gate, 5);
-    gt.handle(gift('late', 1)); // never picked a gate
-    assert.ok(gt.departing.passengers.some((p) => p.id === 'late'), 'late pass boards');
-    assert.ok(log.some((l) => l[0] === 'board'));
-    gt.handle(gift('late2', 1));
-    gt.handle(gift('late3', 1)); // seats full: goes to the next gate, not the back of the rotation
-    assert.equal(gt.departing.passengers.length, w.gate.capacity[0]);
-    assert.equal(gt.line.length, 1);
-    assert.notEqual(gt.line[0].gate, 5, 'a full open gate is not the default');
-    run(gt, w.gate.openSeconds + 0.2);
-    assert.equal(gt.phase, 'close');
-    gt.handle(gift('closing', 1));
-    const cg = gt.line.find((p) => p.id === 'closing').gate;
-    assert.equal(gt.traveled, w.gate.capacity[0]);
-    run(gt, w.gate.closeSeconds + 0.2);
-    assert.equal(gt.phase, 'boarding');
-    assert.equal(gt.nextGate(), cg, 'during close, a no-pick pass goes to the next departure');
-    // with nobody waiting, a pass bought during close goes to the following gate, not the one that just left
-    const t2 = mk({ firstDepart: 0.5 });
-    run(t2.gt, 0.5 + t2.w.gate.dialSeconds + t2.w.gate.standbyOpenSeconds + 0.3);
-    assert.equal(t2.gt.phase, 'close');
-    t2.gt.handle(gift('c2', 1));
-    assert.equal(t2.gt.line[0].gate, (t2.gt.departing.gate + 1) % 13);
-  });
-  test('gate: line stays bounded and never drops a higher class for a lower one', () => {
-    const { gt } = mk({ maxLine: 5 });
-    gt.handle(gift('vip', 1000));
-    for (let i = 0; i < 10; i++) gt.handle(gift('n' + i, 1));
-    assert.equal(gt.line.length, 5);
-    assert.ok(gt.line.some((p) => p.id === 'vip'));
-  });
-  test('gate: a pass that cannot fit gets no ticket, and its coins count on the next gift', () => {
-    const { gt, log } = mk({ maxLine: 2 });
-    gt.handle(gift('a', 100));
-    gt.handle(gift('b', 100));
-    log.length = 0;
-    gt.handle(gift('late', 5));
-    assert.ok(!gt.line.some((p) => p.id === 'late'));
-    assert.ok(!log.some((l) => l[0] === 'ticket'), 'no false pass');
-    assert.ok(log.some((l) => l[0] === 'full'));
-    gt.handle(gift('late', 1000));
-    const p = gt.line.find((x) => x.id === 'late');
-    assert.ok(p, 'a higher class fits');
-    assert.equal(p.coins, 1005, 'banked coins counted');
-  });
-  test('gate: serialize/restore keeps the line and choices; NaN-free status', () => {
-    const { gt } = mk();
-    gt.handle(chat('r', '3'));
-    gt.handle(gift('r', 100));
-    const { gt: g2 } = mk();
-    g2.restore(JSON.parse(JSON.stringify(gt.serialize())));
-    assert.equal(g2.line.length, 1);
-    assert.equal(g2.line[0].cls, 2);
-    assert.equal(g2.choices.get('r'), 2);
-    const st = g2.status();
-    assert.equal(st.mode, 'gate');
-    for (const k of ['t', 'strength', 'line', 'capacity', 'gate']) assert.ok(Number.isFinite(st[k]), k);
-  });
-  test('gate: a reload while the gate is open loses nobody', () => {
-    const { gt, w } = mk({ firstDepart: 1 });
-    gt.handle(chat('x', '3'));
-    gt.handle(gift('x', 1000));
-    run(gt, 1 + w.gate.dialSeconds + 0.2);
-    assert.equal(gt.phase, 'open');
-    assert.equal(gt.line.length, 0);
-    const { gt: g2 } = mk();
-    g2.restore(JSON.parse(JSON.stringify(gt.serialize())));
-    assert.equal(g2.traveled, 1);
-    assert.equal(g2.arrivals[0].name, 'x');
-    assert.equal(g2.pointer, 3, 'rotation moved past the gate that left');
-  });
-  test('gate: 10 simulated minutes with a busy room stay consistent', () => {
+  test('gate: lit trio rotates through all 13 gates', () => {
     const { gt, w } = mk();
-    let seq = 0;
-    for (let s = 0; s < 600 * 20; s++) {
-      if (s % 7 === 0) gt.handle(chat('v' + (s % 50), String(1 + (s % 13))));
-      if (s % 31 === 0) gt.handle(gift('v' + (s % 50), [1, 5, 30, 100, 1000][seq++ % 5]));
-      if (s % 3 === 0) gt.handle({ type: 'like', user: u('v1'), count: 15 });
-      gt.update(0.05);
-      assert.ok(Number.isFinite(gt.strength) && gt.strength >= 0 && gt.strength <= 100);
-      assert.ok(gt.line.length <= w.gate.maxLine);
+    const seen = new Set();
+    for (let r = 0; r < 5; r++) {
+      gt.lit.forEach((i) => seen.add(i));
+      assert.equal(gt.lit.length, 3);
+      run(gt, w.gate.roundSeconds + w.gate.lockSeconds + w.gate.emptyCutsceneSeconds + 1);
     }
-    assert.ok(gt.traveled > 0, 'people arrived');
-    assert.ok(new Set(gt.line.map((p) => p.id)).size === gt.line.length, 'one ticket per viewer');
+    assert.equal(seen.size, 13);
+  });
+  test('gate: exact pick of a lit gate joins; loose words and unlit picks do not', () => {
+    const { gt, log } = mk();
+    const [a, b] = gt.lit;
+    gt.handle(chat('v1', String(a + 1)));
+    assert.equal(gt.viewers.get('v1').crew, a);
+    gt.handle(chat('v1', 'omg ' + gt.gates[b].keys[0] + ' lol'));
+    assert.equal(gt.viewers.get('v1').crew, a, 'loose word keeps the crew');
+    const unlit = [...Array(13).keys()].find((i) => !gt.lit.includes(i));
+    gt.handle(chat('v2', String(unlit + 1)));
+    assert.equal(gt.viewers.get('v2').crew, null);
+    assert.equal(gt.viewers.get('v2').home, unlit);
+    assert.ok(log.some(([k]) => k === 'remember'));
+  });
+  test('gate: switching crews many times leaves one membership; earned charge stays', () => {
+    const { gt } = mk();
+    const [a, b, c] = gt.lit;
+    gt.handle(chat('v', String(a + 1)));
+    gt.handle(like('v', 10));
+    const before = gt.chargeOf(a);
+    for (const g of [b, c, a, b, c, b]) gt.handle(chat('v', String(g + 1)));
+    const n = [...gt.crews.values()].reduce((s, m) => s + (m.has('v') ? 1 : 0), 0);
+    assert.equal(n, 1);
+    assert.equal(gt.viewers.get('v').crew, b);
+    assert.equal(gt.chargeOf(a), before);
+  });
+  test('gate: first like joins the trailing crew (charge, members, gate number); later likes only charge', () => {
+    const { gt, w } = mk();
+    const [a, b] = [...gt.lit].sort((x, y) => x - y);
+    gt.handle(chat('x', String(a + 1)));
+    gt.handle(like('x', 5)); // a now leads
+    gt.handle(like('t1', 1));
+    assert.equal(gt.viewers.get('t1').crew, b, 'tie on charge and members: lower gate number');
+    gt.handle(like('t1', 20));
+    assert.equal(gt.viewers.get('t1').crew, b);
+    assert.ok(Math.abs(gt.chargeOf(b) - 21 * w.gate.perTap) < 1e-9);
+  });
+  test('gate: a share from someone in no crew joins the trailing crew and charges it', () => {
+    const { gt, w } = mk();
+    const lo = Math.min(...gt.lit);
+    gt.handle(share('s'));
+    assert.equal(gt.viewers.get('s').crew, lo);
+    assert.equal(gt.chargeOf(lo), w.gate.perShare);
+  });
+  test('gate: chat from a crew member charges at most once per chatCooldown', () => {
+    const { gt, w } = mk({ perKO: 0 });
+    const a = gt.lit[0];
+    gt.handle(chat('v', String(a + 1)));
+    gt.handle(chat('v', 'hello'));
+    gt.handle(chat('v', 'hello again'));
+    assert.equal(gt.chargeOf(a), w.gate.perChat);
+    run(gt, w.gate.chatCooldown + 0.1);
+    gt.handle(chat('v', 'and again'));
+    assert.equal(gt.chargeOf(a), 2 * w.gate.perChat);
+  });
+  test('gate: at 0 the leader locks (tie-break charge, members, gate number), losers slam, crews empty', () => {
+    const { gt, w, log } = mk({ perKO: 0 });
+    const [a, b] = [...gt.lit].sort((x, y) => x - y);
+    gt.handle(chat('p', String(b + 1)));
+    gt.handle(chat('q', String(a + 1)));
+    gt.handle(like('p', 3));
+    gt.handle(like('q', 3)); // equal charge, equal members
+    run(gt, w.gate.roundSeconds + 0.1);
+    const lock = log.find(([k]) => k === 'lock');
+    assert.equal(lock[1], a);
+    assert.equal(log.filter(([k]) => k === 'slam').length, 2);
+    assert.equal(gt.phase, 'lock');
+    run(gt, w.gate.lockSeconds + 0.1);
+    assert.equal(gt.phase, 'cutscene');
+    assert.equal(gt.last.gate, a);
+    assert.deepEqual(gt.last.members.map((m) => m.id), ['q']);
+    run(gt, w.gate.cutsceneSeconds + 0.1);
+    assert.equal(gt.phase, 'round');
+    assert.equal([...gt.crews.values()].reduce((s, m) => s + m.size, 0), 0);
+  });
+  test('gate: home gate auto-joins when it lights', () => {
+    const { gt, w, log } = mk();
+    const next = gt.pointer % 13; // first gate of the next trio
+    gt.handle(chat('h', String(next + 1)));
+    run(gt, w.gate.roundSeconds + w.gate.lockSeconds + w.gate.emptyCutsceneSeconds + 0.5);
+    assert.ok(gt.lit.includes(next));
+    assert.equal(gt.viewers.get('h').crew, next);
+    assert.ok(log.some(([k, v]) => k === 'homeLit' && v.id === 'h'));
+  });
+  test('gate: taps and shares during lock/cutscene are banked and land in the next crew', () => {
+    const { gt, w } = mk();
+    run(gt, w.gate.roundSeconds + 0.1); // lock
+    gt.handle(like('b', 10));
+    gt.handle(share('b'));
+    assert.equal(gt.viewers.get('b').crew, null, 'no joining outside a round');
+    run(gt, w.gate.lockSeconds + w.gate.emptyCutsceneSeconds + 0.2); // next round
+    const gi = gt.lit[0];
+    gt.handle(chat('b', String(gi + 1)));
+    assert.ok(Math.abs(gt.chargeOf(gi) - (10 * w.gate.perTap + w.gate.perShare)) < 1e-9);
+    assert.deepEqual(gt.viewers.get('b').banked, { free: 0, gift: 0 });
+  });
+  test('gate: helpers ranked by taps, chat and KOs; names cleaned', () => {
+    const { gt, w } = mk();
+    w.moderation = { ...(w.moderation || {}), blockedWords: ['badword'], replaceName: 'VIEWER' };
+    const a = gt.lit[0];
+    gt.handle(chat('quiet', String(a + 1)));
+    gt.handle({ type: 'chat', user: { ...u('tap'), name: 'xxbadwordxx' }, text: String(a + 1) });
+    gt.handle(like('tap', 50));
+    const h = gt.helpers(a);
+    assert.equal(h[0].name, 'VIEWER');
+    assert.equal(h[0].score, 50 * w.gate.helperWeights.taps);
   });
 }
 

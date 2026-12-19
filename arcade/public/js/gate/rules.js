@@ -1,35 +1,29 @@
-// Gate Terminal rules: tickets, boarding line, portal strength, departures.
-// No DOM here, so scripts/check.mjs can run it in Node.
+// Gate Terminal rules: 90 s crew-vs-crew rounds. No DOM here, so
+// scripts/check.mjs can run it in Node.
 //
-// - Viewers pick a gate in chat (1-13 or a destination word).
-// - Any gift is a ticket to their gate. More coins = higher class, and later
-//   gifts from the same viewer upgrade the ticket they already hold.
-// - Ticket class sets the place in line: ARCHANGEL and up board first, an ARK
-//   COMMANDER charters their gate (it departs next, at full strength).
-// - Portal strength (gifts, a little from likes, shares, follows) sets how
-//   many seats each departure has. It drains over time.
-// - Departures cycle: boarding countdown, dial (13 seals lock), open (the
-//   seated passengers walk in), close, then the next gate in rotation.
-// Everything a gift does is fixed by its size. Nothing here is random.
+// - Each round lights litCount gates (a trio rotating through all 13).
+// - Viewers join a lit gate's crew with an exact pick in chat (1-13, "gate N",
+//   or a one-word destination). A tap or share from someone in no crew joins
+//   the trailing crew. The last exact pick is the viewer's home gate: when it
+//   lights in a later round they are auto-joined.
+// - Taps, chat, shares, follows (and later KOs and gifts) charge the actor's
+//   crew gate. At 0 the leading gate locks, the others slam shut, and a
+//   cutscene shows the winning crew. Crews empty every round.
+// - Actions during lock and cutscene are banked on the viewer and land in the
+//   crew they join next round.
+// Everything is decided by fixed rules. Nothing here is random.
 import { cleanName } from '../util.js';
+import { Clash } from './clash.js';
 
 export const CLASS_NAMES = ['PILGRIM', 'VOYAGER', 'FIRST CLASS', 'ARCHANGEL', 'ARK COMMANDER'];
 export const CLASS_COLORS = ['#a9d8ff', '#5effc8', '#ffd34a', '#ff8be0', '#ffffff'];
-export const TIER_NAMES = ['FLICKER', 'STABLE', 'RADIANT', 'SERAPHIC', 'OPEN HEAVEN'];
-export const TIER_COLORS = ['#6f8bff', '#41e2ff', '#5effc8', '#ffd34a', '#ffffff'];
 
+// Badge class from session coins (cosmetic only).
 export function classFor(coins, g) {
   const th = g.classes;
   let c = 0;
   for (let i = 1; i < th.length; i++) if (coins >= th[i]) c = i;
   return c;
-}
-
-export function tierFor(strength, g) {
-  const th = g.tiers;
-  let t = 0;
-  for (let i = 1; i < th.length; i++) if (strength >= th[i]) t = i;
-  return t;
 }
 
 // '11:11'-style moments on a 12-hour clock ("1:11", "2:22" ...).
@@ -63,25 +57,29 @@ export class GateTerminal {
   constructor(env) {
     this.env = env;
     this.on = env.on || {};
+    this.phase = 'round';
+    this.t = 0;
+    this.round = 0;
     this.pointer = 0;
-    this.phase = 'boarding';
-    this.t = this.g.firstDepart;
-    this.departing = null;
-    this.line = [];
-    this.choices = new Map();
-    this.strength = 0;
-    this.tier = 0;
+    this.lit = [];
+    this.nextLit = null;
+    this.crews = new Map(); // gi -> Map(id -> Member), join order
+    this.pool = new Map(); // gi -> {free, gift} charge earned this round
+    this.viewers = new Map(); // id -> Viewer, first-seen order
+    this.last = null;
+    this.ascended = 0;
     this.timeMsg = this.g.timeMessage;
-    this.arrivals = [];
-    this.traveled = 0;
-    this.seq = 0;
-    this.charter = null;
-    this.charterBy = null; // viewer id for an Ark charter, null for a host priority dial
-    this.charterQueue = [];
-    this.banked = new Map(); // coins of passes dropped from a full line, by viewer id
     this.sync = '';
     this.syncT = 0;
-    this.time = 0;
+    this.time = 0; // internal clock (s), drives the chat cooldown
+    this.seq = 0;
+    this.leadGi = null;
+    this.clash = new Clash({
+      weights: env.weights,
+      onKo: () => {}, // KO charge is wired in with the fight
+      onAttack: (a) => this.emit('attack', a),
+    });
+    this.startRound();
   }
 
   get w() {
@@ -108,28 +106,147 @@ export class GateTerminal {
     return (m.blockedWords || []).some((wd) => wd && low.includes(String(wd).toLowerCase())) ? m.replaceName || 'VIEWER' : n;
   }
 
+  // ------------------------------------------------------------ charge
+  // free + G / (1 + G / giftSoftCap): gifts are soft-capped per gate per round.
+  chargeOf(gi) {
+    const p = this.pool.get(gi);
+    if (!p) return 0;
+    const G = p.gift;
+    return p.free + G / (1 + G / this.g.giftSoftCap);
+  }
+
+  members(gi) {
+    const c = this.crews.get(gi);
+    return c ? c.size : 0;
+  }
+
+  // Highest charge, then more members, then lower gate number.
+  leader() {
+    let best = -1;
+    for (const gi of this.lit) {
+      if (best < 0) {
+        best = gi;
+        continue;
+      }
+      const dc = this.chargeOf(gi) - this.chargeOf(best);
+      const dm = this.members(gi) - this.members(best);
+      if (dc > 0 || (dc === 0 && (dm > 0 || (dm === 0 && gi < best)))) best = gi;
+    }
+    return best;
+  }
+
+  // Lowest charge, then fewer members, then lower gate number.
+  trailing() {
+    let best = -1;
+    for (const gi of this.lit) {
+      if (best < 0) {
+        best = gi;
+        continue;
+      }
+      const dc = this.chargeOf(gi) - this.chargeOf(best);
+      const dm = this.members(gi) - this.members(best);
+      if (dc < 0 || (dc === 0 && (dm < 0 || (dm === 0 && gi < best)))) best = gi;
+    }
+    return best;
+  }
+
+  // Free-action points: into the viewer's crew gate during a round, else banked.
+  addFree(v, pts, src) {
+    if (!(pts > 0)) return;
+    if (this.phase === 'round' && v.crew != null && this.pool.has(v.crew)) {
+      this.pool.get(v.crew).free += pts;
+      this.emit('charge', v.crew, pts, src);
+    } else {
+      v.banked.free += pts;
+    }
+  }
+
+  // ------------------------------------------------------------ viewers
+  viewer(user) {
+    let v = this.viewers.get(user.id);
+    if (!v) {
+      v = {
+        id: user.id,
+        name: this.safeName(user.name || user.uid),
+        avatar: user.avatar || '',
+        coins: 0,
+        cls: classFor(0, this.g),
+        home: null,
+        crew: null,
+        banked: { free: 0, gift: 0 },
+        taps: 0,
+        chats: 0,
+        kos: 0,
+        shares: 0,
+        lastChatAt: -1e9, // finite, so a snapshot round-trips through JSON
+        followed: false,
+        seq: ++this.seq,
+      };
+      this.viewers.set(user.id, v);
+    } else if (user.avatar && !v.avatar) {
+      v.avatar = user.avatar;
+    }
+    return v;
+  }
+
+  // Move a viewer into crew gi (one membership at most); banked charge lands there.
+  join(v, gi, how) {
+    const crew = this.crews.get(gi);
+    if (!crew || v.crew === gi) return;
+    if (v.crew != null) {
+      const old = this.crews.get(v.crew);
+      if (old) old.delete(v.id);
+      this.clash.remove(v.id);
+    }
+    const m = { id: v.id, name: v.name, avatar: v.avatar, cls: v.cls, seq: v.seq };
+    crew.set(v.id, m);
+    v.crew = gi;
+    this.clash.add(gi, m);
+    const b = v.banked;
+    if (b.free > 0 || b.gift > 0) {
+      const p = this.pool.get(gi);
+      p.free += b.free;
+      p.gift += b.gift;
+      this.emit('charge', gi, b.free + b.gift, 'banked');
+      v.banked = { free: 0, gift: 0 };
+    }
+    this.emit('join', m, gi, how);
+  }
+
+  // Top helpers of crew gi this round: taps, chat and KOs (coins never count).
+  helpers(gi, n = 3) {
+    const crew = this.crews.get(gi);
+    if (!crew) return [];
+    const hw = this.g.helperWeights || {};
+    const rows = [];
+    for (const id of crew.keys()) {
+      const v = this.viewers.get(id);
+      if (!v) continue;
+      const score = v.taps * (hw.taps || 0) + v.chats * (hw.chats || 0) + v.kos * (hw.kos || 0);
+      rows.push({ id, name: this.safeName(v.name), score, seq: v.seq });
+    }
+    rows.sort((a, b) => b.score - a.score || a.seq - b.seq);
+    return rows.slice(0, n).map(({ id, name, score }) => ({ id, name, score }));
+  }
+
   // ------------------------------------------------------------ input
   handle(e) {
-    if (!e || !this.g.enabled) return;
-    const g = this.g;
+    if (!e || !this.g.enabled || !e.user) return;
     switch (e.type) {
       case 'chat':
         this.onChat(e);
         break;
-      case 'gift':
-        this.onGift(e);
-        break;
       case 'like':
-        this.charge(Math.max(0, Number(e.count) || 0) * g.perLike, 'like');
+        this.onLike(e);
         break;
       case 'share':
-        this.charge(g.perShare, 'share');
+        this.onShare(e);
         break;
       case 'follow':
-        this.charge(g.perFollow, 'follow');
+        this.onFollow(e);
         break;
       default:
-        break;
+        break; // gifts: not handled yet
     }
   }
 
@@ -161,191 +278,50 @@ export class GateTerminal {
   }
 
   onChat(e) {
+    const g = this.g;
     const { i, exact } = this.parseChoiceEx(e.text);
-    if (i < 0 || !e.user) return;
-    const id = e.user.id;
-    const prev = this.choices.get(id);
-    this.choices.delete(id);
-    this.choices.set(id, i); // refresh insertion order (oldest drop first)
-    if (this.choices.size > 2000) this.choices.delete(this.choices.keys().next().value);
-    // a ticket holder who changes gate moves their seat (unless already walking in)
-    const p = this.line.find((x) => x.id === id);
-    if (p && p.gate !== i) {
-      if (!exact) return; // loose keyword mention: remember the pick, keep the seat
-      // a charter belongs to its holder and follows them to the new gate
-      if (this.charter === p.gate && this.charterBy === id && !(this.departing && this.departing.gate === p.gate && this.phase !== 'boarding')) this.charter = i;
-      p.gate = i;
+    if (i >= 0 && exact) {
+      // exact pick: sets the home gate, joins if lit; never charges, never counts as chat
+      const v = this.viewer(e.user);
+      v.home = i;
+      if (this.phase === 'round' && this.crews.has(i)) this.join(v, i, 'pick');
+      else this.emit('remember', v, i);
+      return;
     }
-    if (prev !== i) this.emit('choose', { name: this.safeName(e.user.name || e.user.uid), gate: i, ticket: !!p });
+    const v = this.viewers.get(e.user.id);
+    if (!v || v.crew == null || this.phase !== 'round') return;
+    if (this.time - v.lastChatAt < g.chatCooldown) return;
+    v.lastChatAt = this.time;
+    v.chats++;
+    this.addFree(v, g.perChat, 'chat');
   }
 
-  giftPoints(coins) {
-    const g = this.g;
-    return g.strengthPerCoin * Math.pow(Math.max(0, coins), g.strengthExp);
-  }
-
-  onGift(e) {
-    if (!(e.delta > 0) || !e.gift || !e.user) return; // streak end: value already counted
-    const g = this.g;
-    const coins = e.delta * Math.max(0, Number(e.gift.coins) || 0);
-    if (coins <= 0) return;
-    this.charge(this.giftPoints(coins) * (this.sync ? g.syncMul : 1), 'gift');
-    const id = e.user.id;
-    let p = this.line.find((x) => x.id === id);
-    const before = p ? p.cls : -1;
-    if (p) {
-      p.coins += coins;
-      p.cls = classFor(p.coins, g);
-    } else {
-      const chosen = this.choices.get(id);
-      const banked = this.banked.get(id) || 0;
-      this.banked.delete(id);
-      p = {
-        id,
-        name: this.safeName(e.user.name || e.user.uid),
-        avatar: e.user.avatar || '',
-        gate: chosen != null && chosen < this.gates.length ? chosen : this.defaultGate(),
-        coins: coins + banked,
-        cls: classFor(coins + banked, g),
-        seq: ++this.seq,
-        picked: chosen != null,
-      };
-      this.line.push(p);
-      if (this.line.length > g.maxLine && this.dropLowest() === p) {
-        // line full of higher passes: the gift still charged the portal, and its
-        // coins wait in the bank so the next gift from this viewer counts them
-        this.emit('full', p);
-        return;
-      }
+  onLike(e) {
+    const n = Math.max(0, Number(e.count) || 0);
+    if (!n) return;
+    const v = this.viewer(e.user);
+    if (this.phase === 'round') {
+      if (v.crew == null) this.join(v, this.trailing(), 'tap');
+      v.taps += n;
     }
-    const upgraded = before >= 0 && p.cls > before;
-    if (before < 0) this.lateBoard(p);
-    if (p.cls >= 4 && (before < 4) && g.charter) this.addCharter(p);
-    if (before < 0 || upgraded) this.emit('ticket', p, upgraded, e.gift.name || '');
+    this.addFree(v, n * this.g.perTap, 'tap');
   }
 
-  // An ARK COMMANDER pass charters its gate: it departs next with every seat open.
-  // A second one while a charter is pending waits its turn (queued, never dropped).
-  addCharter(p) {
-    const g = this.g;
-    this.strength = 100;
-    const boardingNow = this.departing && this.phase !== 'boarding' && this.departing.gate === p.gate && this.departing.passengers.includes(p);
-    if (boardingNow) {
-      this.emit('charter', p, false);
-      return; // already stepping through this gate
+  onShare(e) {
+    const v = this.viewer(e.user);
+    if (this.phase === 'round') {
+      if (v.crew == null) this.join(v, this.trailing(), 'share');
+      v.shares++;
     }
-    if (this.charter == null || this.charterBy == null) {
-      this.charter = p.gate;
-      this.charterBy = p.id;
-      if (this.phase === 'boarding') this.t = Math.min(this.t, g.charterSeconds);
-      this.emit('charter', p, false);
-    } else if (this.charterBy !== p.id && !this.charterQueue.includes(p.id)) {
-      this.charterQueue.push(p.id);
-      this.emit('charter', p, true);
-    }
+    this.addFree(v, this.g.perShare, 'share');
   }
 
-  nextCharter() {
-    while (this.charterQueue.length) {
-      const id = this.charterQueue.shift();
-      const p = this.line.find((x) => x.id === id);
-      if (p) {
-        this.charter = p.gate;
-        this.charterBy = id;
-        return;
-      }
-    }
-  }
-
-  // Keep the line bounded without ever dropping a higher class for a lower one.
-  dropLowest() {
-    let k = -1;
-    for (let i = 0; i < this.line.length; i++) {
-      const p = this.line[i];
-      if (k < 0 || p.cls < this.line[k].cls || (p.cls === this.line[k].cls && p.seq > this.line[k].seq)) k = i;
-    }
-    if (k < 0) return null;
-    const [out] = this.line.splice(k, 1);
-    this.banked.delete(out.id);
-    this.banked.set(out.id, out.coins);
-    if (this.banked.size > 2000) this.banked.delete(this.banked.keys().next().value);
-    return out;
-  }
-
-  charge(points, src) {
-    if (!(points > 0)) return;
-    this.strength = Math.min(100, this.strength + points);
-    this.emit('charge', points, src);
-  }
-
-  // ------------------------------------------------------------ order
-  // Next gate to depart: a charter, else the gate of the earliest ARCHANGEL+,
-  // else the next gate in rotation that has passengers, else the rotation gate.
-  nextGate() {
-    if (this.charter != null) return this.charter;
-    let vip = null;
-    for (const p of this.line) if (p.cls >= 3 && (!vip || p.cls > vip.cls || (p.cls === vip.cls && p.seq < vip.seq))) vip = p;
-    if (vip) return vip.gate;
-    const N = this.gates.length;
-    for (let k = 0; k < N; k++) {
-      const i = (this.pointer + k) % N;
-      if (this.line.some((p) => p.gate === i)) return i;
-    }
-    return this.pointer % N;
-  }
-
-  // Gate for a pass from someone who has not picked one: the gate that is
-  // dialing, or open with seats left (they can still catch it), else the gate
-  // after the one leaving now.
-  defaultGate() {
-    const d = this.departing;
-    const seatsLeft = d && this.phase === 'open' && this.t >= 2 && d.passengers.length < (this.charter === d.gate ? Infinity : this.capacity());
-    if (d && (this.phase === 'dial' || seatsLeft)) return d.gate;
-    if (d && this.phase !== 'boarding') {
-      const N = this.gates.length;
-      for (let k = 1; k <= N; k++) {
-        const i = (this.departing.gate + k) % N;
-        if (this.line.some((p) => p.gate === i)) return i;
-      }
-      return (this.departing.gate + 1) % N;
-    }
-    return this.nextGate();
-  }
-
-  // A new pass for the gate that is open right now boards at once while seats are left.
-  lateBoard(p) {
-    const d = this.departing;
-    if (this.phase !== 'open' || !d || p.gate !== d.gate || this.t < 2) return;
-    const cap = this.charter === d.gate ? Infinity : this.capacity();
-    if (d.passengers.length >= cap) return;
-    d.passengers.push(p);
-    this.line = this.line.filter((x) => x !== p);
-    this.emit('board', p);
-  }
-
-  capacity() {
-    const caps = this.g.capacity;
-    return caps[Math.min(caps.length - 1, this.tier)];
-  }
-
-  // Boarding order across the whole line: departure order of the gate, then class, then arrival.
-  ordered() {
-    const N = this.gates.length;
-    const next = this.phase === 'boarding' ? this.nextGate() : this.departing ? this.departing.gate : this.pointer;
-    const rank = (i) => (i === next ? -1 : (i - this.pointer + N) % N);
-    return this.line.slice().sort((a, b) => rank(a.gate) - rank(b.gate) || b.cls - a.cls || a.seq - b.seq);
-  }
-
-  crew() {
-    const c = new Array(this.gates.length).fill(0);
-    for (const i of this.choices.values()) if (i < c.length) c[i]++;
-    return c;
-  }
-
-  waiting() {
-    const c = new Array(this.gates.length).fill(0);
-    for (const p of this.line) if (p.gate < c.length) c[p.gate]++;
-    return c;
+  // First follow per viewer per session; banked if the viewer has no crew yet.
+  onFollow(e) {
+    const v = this.viewer(e.user);
+    if (v.followed) return;
+    v.followed = true;
+    this.addFree(v, this.g.perFollow, 'follow');
   }
 
   // ------------------------------------------------------------ clock
@@ -353,13 +329,6 @@ export class GateTerminal {
     const g = this.g;
     this.time += dt;
     if (!g.enabled) return;
-    this.strength = Math.max(0, this.strength - g.decayPerSec * dt);
-    const tier = tierFor(this.strength, g);
-    if (tier !== this.tier) {
-      const up = tier > this.tier;
-      this.tier = tier;
-      this.emit('tier', tier, up);
-    }
     if ((this.syncT -= dt) <= 0) {
       this.syncT = 1;
       const s = syncLabel(this.env.now(), g, g.timeZone);
@@ -368,185 +337,91 @@ export class GateTerminal {
         if (s) this.emit('sync', s);
       }
     }
+    const prev = this.t;
     this.t -= dt;
     switch (this.phase) {
-      case 'boarding':
-        if (this.t <= 0) this.startDial();
-        break;
-      case 'dial': {
-        const n = this.gates.length;
-        const lit = Math.min(n, Math.floor((1 - Math.max(0, this.t) / g.dialSeconds) * (n + 1)));
-        while (this.departing.lit < lit) this.emit('seal', this.departing.lit++, n);
-        if (this.t <= 0) this.open();
+      case 'round': {
+        this.clash.update(dt);
+        if (prev > 10 && this.t <= 10) this.emit('ten');
+        const lead = this.leader();
+        if (lead !== this.leadGi && this.chargeOf(lead) > 0) {
+          this.leadGi = lead;
+          this.emit('lead', lead);
+        }
+        if (this.t <= 0) this.lockRound();
         break;
       }
-      case 'open':
-        if (this.t <= 0) this.close();
-        break;
-      case 'close':
+      case 'lock':
         if (this.t <= 0) {
-          this.pointer = (this.departing.gate + 1) % this.gates.length;
-          this.departing = null;
-          this.phase = 'boarding';
-          this.t = this.charter != null ? Math.min(g.departEvery, g.charterSeconds) : g.departEvery;
+          this.phase = 'cutscene';
+          this.t = this.last && this.last.empty ? g.emptyCutsceneSeconds : g.cutsceneSeconds;
+          this.emit('cutscene', this.last);
         }
         break;
+      case 'cutscene':
+        if (this.t <= 0) this.startRound();
+        break;
       default:
-        this.phase = 'boarding';
-        this.t = g.departEvery;
+        this.startRound();
     }
   }
 
-  startDial() {
-    const gi = this.nextGate();
-    this.departing = { gate: gi, lit: 0, passengers: [], standby: !this.line.some((p) => p.gate === gi) };
-    this.phase = 'dial';
-    this.t = this.g.dialSeconds;
-    this.emit('dial', gi, this.departing.standby);
-  }
-
-  open() {
-    const d = this.departing;
-    const cap = this.charter === d.gate ? Infinity : this.capacity();
-    const mine = this.line.filter((p) => p.gate === d.gate).sort((a, b) => b.cls - a.cls || a.seq - b.seq);
-    d.passengers = mine.slice(0, cap);
-    d.left = mine.length - d.passengers.length;
-    d.chartered = this.charter === d.gate;
-    const boarding = new Set(d.passengers);
-    this.line = this.line.filter((p) => !boarding.has(p));
-    this.phase = 'open';
-    this.t = d.passengers.length ? this.g.openSeconds : this.g.standbyOpenSeconds;
-    this.emit('open', d);
-  }
-
-  close() {
-    const d = this.departing;
-    const gate = this.gates[d.gate];
-    for (const p of d.passengers) {
-      this.arrivals.unshift({ name: p.name, gate: d.gate, dest: gate.name, era: gate.era, cls: p.cls });
-      this.traveled++;
-    }
-    this.arrivals = this.arrivals.slice(0, 30);
-    if (d.chartered && this.charter === d.gate) {
-      this.charter = null;
-      this.charterBy = null;
-      this.nextCharter();
-    }
-    this.phase = 'close';
-    this.t = this.g.closeSeconds;
-    this.emit('close', d);
-  }
-
-  // ------------------------------------------------------------ control
-  command(c) {
+  // Light the next gates, empty the crews, auto-join viewers whose home gate is lit.
+  startRound() {
     const g = this.g;
-    switch (c.type) {
-      case 'gate:depart':
-        if (this.phase === 'boarding') this.t = Math.min(this.t, 0.01);
-        break;
-      case 'gate:dial': {
-        const i = Number(c.n) - 1;
-        if (i >= 0 && i < this.gates.length && this.phase === 'boarding') {
-          // host priority dial: departs next, not announced as an Ark charter
-          if (this.charterBy != null && this.charter != null) this.charterQueue.unshift(this.charterBy);
-          this.charter = i;
-          this.charterBy = null;
-          this.t = Math.min(this.t, 3);
-        }
-        break;
-      }
-      case 'gate:time':
-        this.timeMsg = String(c.text || '').toUpperCase().slice(0, 32) || g.timeMessage;
-        this.emit('timeMsg', this.timeMsg);
-        break;
-      case 'gate:strength':
-        this.strength = Math.max(0, Math.min(100, Number(c.value) || 0));
-        break;
-      case 'gate:clear':
-        this.line = [];
-        this.charter = null;
-        this.charterBy = null;
-        this.charterQueue = [];
-        break;
-      default:
-        break;
-    }
-  }
-
-  // A reload mid-departure must not lose anyone: passengers already walking in
-  // (open) count as arrived, and the rotation moves past the gate that left.
-  serialize() {
-    let { pointer, arrivals, traveled, charter, charterBy } = this;
-    const d = this.departing;
-    if (d && (this.phase === 'open' || this.phase === 'close')) {
-      if (this.phase === 'open') {
-        const gate = this.gates[d.gate];
-        arrivals = d.passengers.map((p) => ({ name: p.name, gate: d.gate, dest: gate.name, era: gate.era, cls: p.cls })).reverse().concat(arrivals).slice(0, 30);
-        traveled += d.passengers.length;
-        if (d.chartered && charter === d.gate) {
-          charter = null;
-          charterBy = null;
-        }
-      }
-      pointer = (d.gate + 1) % this.gates.length;
-    }
-    return {
-      pointer,
-      line: this.line,
-      choices: [...this.choices.entries()].slice(-500),
-      banked: [...this.banked.entries()].slice(-500),
-      strength: this.strength,
-      timeMsg: this.timeMsg,
-      arrivals,
-      traveled,
-      seq: this.seq,
-      charter,
-      charterBy,
-      charterQueue: this.charterQueue,
-    };
-  }
-
-  restore(s) {
-    if (!s) return;
     const N = this.gates.length;
-    this.pointer = (Number(s.pointer) || 0) % N;
-    this.line = Array.isArray(s.line) ? s.line.filter((p) => p && p.gate < N) : [];
-    this.choices = new Map(Array.isArray(s.choices) ? s.choices : []);
-    this.strength = Number(s.strength) || 0;
-    this.tier = tierFor(this.strength, this.g);
-    this.timeMsg = s.timeMsg || this.g.timeMessage;
-    this.arrivals = Array.isArray(s.arrivals) ? s.arrivals : [];
-    this.traveled = Number(s.traveled) || 0;
-    this.seq = Number(s.seq) || this.line.length;
-    this.charter = s.charter != null && s.charter < N ? s.charter : null;
-    this.charterBy = this.charter != null && s.charterBy != null ? s.charterBy : null;
-    this.charterQueue = Array.isArray(s.charterQueue) ? s.charterQueue.slice(0, 50) : [];
-    this.banked = new Map(Array.isArray(s.banked) ? s.banked : []);
-    if (this.charter == null) this.nextCharter();
-    this.phase = 'boarding';
-    this.t = Math.min(this.g.departEvery, 12);
+    const k = Math.max(1, Math.min(N, Math.round(g.litCount) || 3));
+    if (this.nextLit) {
+      this.lit = this.nextLit.slice();
+    } else {
+      this.lit = Array.from({ length: k }, (_, j) => (this.pointer + j) % N);
+      this.pointer = (this.pointer + k) % N;
+    }
+    this.nextLit = null;
+    this.round++;
+    this.phase = 'round';
+    this.t = g.roundSeconds;
+    this.leadGi = null;
+    this.pool = new Map(this.lit.map((gi) => [gi, { free: 0, gift: 0 }]));
+    this.crews = new Map(this.lit.map((gi) => [gi, new Map()]));
+    for (const v of this.viewers.values()) {
+      v.crew = null;
+      v.taps = 0;
+      v.chats = 0;
+      v.kos = 0;
+      v.shares = 0;
+    }
+    this.clash.clear();
+    this.clash.setLit(this.lit);
+    this.emit('round', this.lit.slice());
+    for (const v of this.viewers.values()) {
+      if (v.home == null || !this.crews.has(v.home)) continue;
+      this.join(v, v.home, 'home');
+      this.emit('homeLit', v, v.home);
+    }
   }
 
-  status() {
-    const next = this.departing ? this.departing.gate : this.nextGate();
-    const gate = this.gates[next] || {};
-    return {
-      mode: 'gate',
-      phase: this.phase,
-      t: Math.max(0, Math.round(this.t)),
-      gate: next + 1,
+  // The leader locks, the others slam shut; the result is kept for the cutscene.
+  lockRound() {
+    const winner = this.leader();
+    const losers = this.lit.filter((gi) => gi !== winner);
+    const crew = this.crews.get(winner) || new Map();
+    const gate = this.gates[winner] || {};
+    this.last = {
+      round: this.round,
+      gate: winner,
       dest: gate.name,
       era: gate.era,
-      line: this.line.length,
-      strength: Math.round(this.strength),
-      tier: TIER_NAMES[this.tier],
-      capacity: this.capacity(),
-      traveled: this.traveled,
-      sync: this.sync,
-      timeMsg: this.timeMsg,
-      charter: this.charter != null && this.charterBy != null ? this.charter + 1 : null,
-      priority: this.charter != null && this.charterBy == null ? this.charter + 1 : null,
-      front: this.ordered().slice(0, 5).map((p) => `${p.name} (${CLASS_NAMES[p.cls]}, gate ${p.gate + 1})`),
+      fighters: crew.size,
+      members: [...crew.values()].slice(0, 24),
+      helpers: this.helpers(winner).map(({ name, score }) => ({ name, score })),
+      empty: crew.size === 0,
     };
+    this.ascended += crew.size;
+    this.clash.clear();
+    this.phase = 'lock';
+    this.t = this.g.lockSeconds;
+    this.emit('lock', winner, losers);
+    for (const gi of losers) this.emit('slam', gi);
   }
 }
