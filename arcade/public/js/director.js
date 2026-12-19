@@ -39,6 +39,7 @@ socket.on('denied', () => {
 socket.on('weights', (w) => {
   weights = deepMerge(clone(DEFAULT_WEIGHTS), w);
   panel.refresh(weights);
+  $('gPortrait').value = weights.gate.portrait || '';
 });
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -57,6 +58,40 @@ socket.on('status', (s) => {
   $('tB').innerHTML = teamHtml(s.B, '#ff3d5e');
   $('meta').textContent = `D${s.dimension || 1} (${s.energy || 0} energy)${s.rift && s.rift.phase ? ' | rift ' + s.rift.type + ' ' + s.rift.phase + ' ' + s.rift.A + '/' + s.rift.B + ' of ' + s.rift.goal : s.rift ? ' | next rift ' + s.rift.next + 's' : ''} | round ${s.round} ${s.phase}${s.cine ? ' [' + s.cine + ']' : ''} | ${s.fps} fps @ ${s.res} | post ${s.post ? 'on' : 'off'} | sound ${s.audio ? 'on' : 'off (click the stage once)'} | seekers ${s.proj} | particles ${s.parts}${s.perf ? ' | cpu ' + s.perf.total + ' ms (battle ' + s.perf.world + ', hud ' + s.perf.hud + ')' : ''}${s.quality ? ' | auto-quality ' + s.quality : ''}${s.happyHour ? ' | happy hour ' + s.happyHour + 's' : ''}${s.boss ? ' | boss ' + s.boss.hp : ''}${s.crowd && s.crowd.poll ? ' | vote ' + s.crowd.poll.t + 's ' + s.crowd.poll.opts.map((o) => o[0] + ' ' + o[1]).join(', ') : ''}${s.crowd ? ' | goals ' + s.crowd.goals.map((g) => g[0] + ' ' + g[1] + '/' + g[2]).join(', ') : ''}`;
 });
+
+// ---------------------------------------------------------- gate terminal
+socket.on('gate', (g) => {
+  const phase = g.phase === 'boarding' ? `gate ${g.gate} ${g.dest} departs in ${g.t}s` : `${g.phase} gate ${g.gate} ${g.dest}`;
+  $('gateMeta').textContent = `${phase} | line ${g.line} | portal ${g.strength}% ${g.tier} (${g.capacity} seats) | crossed ${g.traveled}${g.sync ? ' | SYNC ' + g.sync : ''}${g.charter ? ' | charter gate ' + g.charter : ''} | ${g.fps} fps @ ${g.res}${g.perf ? ' | cpu ' + g.perf.total + ' ms' : ''} | sound ${g.audio ? 'on' : 'off (click the stage once)'}${g.front && g.front.length ? ' | next: ' + g.front.slice(0, 3).join(', ') : ''}`;
+});
+$('gPick').onclick = () => api.mock({ kind: 'chat', text: '7' });
+$('gRose').onclick = () => api.mock({ kind: 'gift', gift: 'rose', n: 1 });
+$('gGalaxy').onclick = () => api.mock({ kind: 'gift', gift: 'galaxy', n: 1 });
+$('gLion').onclick = () => api.mock({ kind: 'gift', gift: 'lion', n: 1 });
+$('gLikes').onclick = () => api.mock({ kind: 'likes', n: 500 });
+$('gDepart').onclick = () => api.cmd({ type: 'gate:depart' });
+$('gClear').onclick = () => confirm('Remove everyone from the boarding line?') && api.cmd({ type: 'gate:clear' });
+$('gTimeBtn').onclick = () => {
+  const t = $('gTime').value.trim().toUpperCase().slice(0, 32);
+  if (!t) return;
+  api.patch('gate.timeMessage', t);
+  api.cmd({ type: 'gate:time', text: t });
+};
+function loadGatePortraits() {
+  api.assets().then((list) => {
+    const sel = $('gPortrait');
+    while (sel.options.length > 1) sel.remove(1);
+    for (const f of list.filter((x) => /\.(png|jpe?g|webp|gif)$/i.test(x))) {
+      const o = document.createElement('option');
+      o.value = f;
+      o.textContent = `Guardian hologram: ${f}`;
+      sel.appendChild(o);
+    }
+    sel.value = (weights.gate && weights.gate.portrait) || '';
+  });
+}
+$('gPortrait').onchange = () => api.patch('gate.portrait', $('gPortrait').value);
+loadGatePortraits();
 
 socket.on('bridge', (b) => {
   const extra = b.error ? ` | ${b.error}` : '';
@@ -118,8 +153,9 @@ $('upBtn').onclick = async () => {
     const r = await fetch(`/api/upload?key=${encodeURIComponent(key)}&name=${encodeURIComponent(f.name)}`, { method: 'POST', body: f });
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || r.status);
-    $('upMeta').textContent = `Uploaded ${d.name}. Pick it under Look > Soundtrack (or Backdrop).`;
+    $('upMeta').textContent = `Uploaded ${d.name}. Pick it under Look > Soundtrack (or Backdrop), or as the Gate guardian hologram.`;
     panel.loadAssets();
+    loadGatePortraits();
   } catch (e) {
     $('upMeta').textContent = `Upload failed: ${e.message}`;
   }

@@ -115,6 +115,21 @@ these numbers are under "Research notes".
 - **Announcer voice** (`audio.voice`, `voicePitch`, `voiceRate`): picks an installed female voice by name (Aria, Jenny, Zira, Google UK English Female, Samantha...) and raises pitch if none is installed. Which voices exist depends on the OS and browser.
 - **Boss invasion**, **happy hour**: director buttons or owner chat commands.
 
+## Gate Terminal (/gate, second show format)
+
+A separate stage page on the same server: `public/gate.html`, `public/js/gate/`.
+The arena at `/` is untouched; LIVE Studio switches between them by URL.
+Branch `arena-v1-stable` is the arena before this was added (`deploy/update.sh arena-v1-stable` reverts the VM).
+
+- `gate/rules.js` (`GateTerminal`, no DOM, tested in `check.mjs`): gate choice from chat (1-13, `gate N`, or a word from `gate.gates[].keys`), one pass per viewer that upgrades as their coins add up (`gate.classes`: PILGRIM, VOYAGER, FIRST CLASS, ARCHANGEL, ARK COMMANDER), boarding order (charter, then the earliest ARCHANGEL+ gate, then rotation), portal strength (`strengthPerCoin * coins^strengthExp`, likes / shares / follows, drain), tiers FLICKER .. OPEN HEAVEN setting seats per departure (`gate.capacity`), departure cycle boarding -> dial (13 seals) -> open -> close, sync minutes (`gate.syncTimes`, gifts charge x`syncMul`). Deterministic like the arena: no draws, no odds.
+- `gate/view.js`: world layer (sky, heptagram sigil, floor, ring with seals and glyph band, event horizon, guardian hologram from `gate.portrait`, motes) and HUD layer (ticker, clock, departure board paging the 13 gates, strength line, boarding lounge chairs, HOW TO BOARD legend, boarding-pass cards, walkers into the gate).
+- `gate/glyphs.js`: procedural "Enochian-inspired" glyphs (not historical letter shapes) plus the 21 letter names.
+- `gate/main.js`: socket (`role=stage`, `mode=gate`), demo mode (`/gate?demo`), CPU bloom, ambient drone + soundtrack, voice lines, hot reload (`gate:snapshot`).
+- The server keeps the gate status apart from the arena status (`lastGate`, director event `gate`); the chat bot talks about the gate while a gate page reported within 5 s (`buildGateMessages` in `src/chatbot.js`).
+- Commands: `gate:depart`, `gate:dial {n}`, `gate:time {text}`, `gate:strength {value}`, `gate:clear`. Owner chat: `!depart`, `!dial N`, `!time TEXT`, `!strength N`.
+- Wording rules (from the TikTok research notes below): passes, classes and gates are described as on-screen effects; nothing promises a real-world return; the KJV verse sits alone in the ticker, never next to gift tiers; only one chat-bot line mentions gifts; choosing a gate is free (chat), gifts are never required to choose.
+- Naming: original names only (gate, portal, ark, departure board). Do not use STARGATE or MAJESTIC 12 on screen, do not copy the show's nine-chevron ring or vortex. The guardian photo is cropped below its STARGATE ATLANTIS sign; the ring prop behind the person in that photo is still visible inside our gate.
+
 Owner chat commands (owners list, moderators, or the host): `!hh`, `!boss`,
 `!stagger a|b`, `!limit a|b`, `!gate a|b`, `!meteor a|b`, `!heal a|b`,
 `!reset`, `!theme ID`, `!set path value`, `!say text`, `!vote`.
@@ -187,6 +202,15 @@ launch angle in `combat.js`; seekers and FX are position-agnostic.
 - Persistent on-screen gift guides: the user chose an always-on rotating card. Whether TikTok treats a static gift menu as clutter is unverified [citation needed]; the card is compact, moves and changes, which keeps it from being a fixed price list either way.
 - Mock gift coin values in `shared/mock.js` (Rose 1, Galaxy 1000, Lion 29999, ...): [citation needed]. Real streams use each event's `diamondCount`.
 - Unverified claims from earlier planning (treat as hypotheses): static gift menus get penalized as clutter; TikTok OCR-scans streams for QR codes; shares are the strongest LIVE ranking signal; unattended streams get flagged unless audio varies; OBS browser sources capture Web Speech audio. [citation needed] for each.
+
+- Gate Terminal research (checked Dec 2026; a check of the sources, not legal advice):
+  - TikTok LIVE Monetization Guidelines (no last-updated date on the page): "Content or behavior that misleads users, manipulates engagement or rewards, or exploits platform mechanisms for unfair gain is ineligible for LIVE monetization", and the "Fake engagement and Gift baiting" list includes misleading promises for Gifts, pressure through emotion or obligation, "mechanically and repeatedly" soliciting Gifts, and LIVEs that "solely present two or more opposing viewpoints and ask viewers to send Gifts": https://www.tiktok.com/live/creators/en-US/rules_and_guidance/live_monetization_guidelines . Applying these to pass tiers and gate choice is our inference.
+  - Community Guidelines: "False incentives for gifting or following" is For You feed ineligible (https://www.tiktok.com/community-guidelines/en/integrity-authenticity); gambling-like activity is not allowed in LIVE and "may not involve money ... mystery boxes" (https://www.tiktok.com/community-guidelines/en/accounts-features , https://www.tiktok.com/community-guidelines/en/regulated-commercial-activities); creators are responsible for third-party on-screen tools (accounts-features page).
+  - Virtual Items Policy (updated Jan 22, 2026): gifting expresses appreciation and transfers nothing of value: https://www.tiktok.com/legal/page/us/virtual-items/en . Avoiding "ticket", "payment" and "donate" wording is our recommendation, not policy text.
+  - Luke 6:38 KJV wording matches eBible (https://ebible.org/eng-kjv/LUK06.htm) and BibleGateway; the KJV is public domain outside the UK (https://ebible.org/eng-kjv/copyright.htm). "To the measure you give it will be given unto you" is a paraphrase and is not used on screen.
+  - Enochian letter names: English Wikipedia's table (https://en.wikipedia.org/wiki/Enochian), with spellings cross-checked against Wikimedia Commons Category:Enochian letters. Not checked against Dee's manuscript table [citation needed]: the reproduction Wikipedia cites (The Magickal Review) now serves unrelated content. Enochian has no Unicode code points (no proposal found; Unicode SMP roadmap does not list it).
+  - Real Enochian glyph outlines exist as CC BY-SA 4.0 SVGs on Wikimedia Commons (author Лорд Алекс, 2018; license checked on 4 of 22 file pages). Using them would need an attribution line and share-alike for the data, so the ring uses procedural glyphs instead. The public-domain manuscript image (Sloane MS 3188 f.104) is the alternative: https://commons.wikimedia.org/wiki/File:Enochian_letters_(1583_manuscript).png
+  - STARGATE, STARGATE SG-1 and STARGATE ATLANTIS are live U.S. registrations owned by Metro-Goldwyn-Mayer Studios (USPTO TSDR, e.g. https://tsdr.uspto.gov/statusview/sn75296937 and https://tsdr.uspto.gov/statusview/sn77699311). MAJESTIC 12 is a live registration (Exis, LLC, Class 9 game software): https://tsdr.uspto.gov/statusview/sn85341945 . Whether any design mark covers the ring prop, and copyright in the prop itself, were not researched [citation needed].
 
 ## Ideas backlog
 

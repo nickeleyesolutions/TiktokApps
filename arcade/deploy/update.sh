@@ -5,7 +5,17 @@
 set -euo pipefail
 REPO_DIR=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$REPO_DIR"
-git pull --ff-only
+# Optional: a branch to switch to first. Examples:
+#   bash ~/TiktokApps/arcade/deploy/update.sh arena-v1-stable              (old arena only, revert)
+#   bash ~/TiktokApps/arcade/deploy/update.sh claude/confident-pascal-8nd2c3 (latest: arena + gate)
+# With no argument it updates whatever branch is checked out now.
+BRANCH="${1:-}"
+if [ -n "$BRANCH" ]; then
+  git fetch origin "$BRANCH"
+  git checkout "$BRANCH" 2>/dev/null || git checkout -b "$BRANCH" "origin/$BRANCH"
+fi
+echo "Branch: $(git rev-parse --abbrev-ref HEAD)"
+git pull --ff-only origin "$(git rev-parse --abbrev-ref HEAD)"
 sudo rsync -a --delete --exclude node_modules --exclude arcade/config --exclude arcade/data --exclude arcade/recordings --exclude "arcade/public/assets/*" "$REPO_DIR/" /opt/arena/
 sudo cp /opt/arena/arcade/deploy/arena-server.service /opt/arena/arcade/deploy/arena-broadcast.service /etc/systemd/system/
 git log --oneline -1 | sudo tee /opt/arena/arcade/VERSION >/dev/null

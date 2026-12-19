@@ -25,7 +25,28 @@ const REPEAT_MS = 10 * 60 * 1000;
 const MAX_LEN = 150;
 const fmt = (n) => (n >= 10000 ? Math.round(n / 1000) + 'K' : n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, '') + 'K' : String(Math.round(n)));
 
+// Chat lines for the Gate Terminal page (/gate). Passes and classes are on-screen
+// effects; the wording never promises anything outside the game, and only one
+// rotating line mentions gifts at all (TikTok's LIVE Monetization Guidelines list
+// "mechanically and repeatedly" soliciting Gifts under gift baiting).
+export function buildGateMessages(s, w) {
+  const out = [];
+  const add = (text, prio = 1) => out.push({ text: text.slice(0, MAX_LEN), prio });
+  const g = (w && w.gate) || {};
+  const th = g.classes || [1, 10, 100, 1000, 10000];
+  if (s.sync) add(`${s.sync} SYNC MINUTE: gifts charge the portal double right now!`, 3);
+  if (s.charter) add(`An Ark Commander chartered gate ${s.charter}. It departs next at full strength!`, 3);
+  if (s.phase === 'boarding' && s.t <= 20 && s.dest) add(`Gate ${s.gate} to ${s.dest} (${s.era}) departs in ${s.t}s. Type ${s.gate} in chat to pick it.`, 2);
+  if (s.line > 0 && s.capacity < s.line) add(`${s.line} travelers in line, ${s.capacity} seats per departure. Taps and shares raise the portal and add seats for everyone.`, 2);
+  add('Welcome to the GATE TERMINAL! Type a number 1 to 13 to pick your destination. Every gate and era is on the board.');
+  add(`How the line works: any gift shows an on-screen pass. Pilgrim ${fmt(th[0])}+ coins, Voyager ${fmt(th[1])}+, First Class ${fmt(th[2])}+, Archangel ${fmt(th[3])}+ boards first, Ark Commander ${fmt(th[4])}+ charters the gate.`);
+  add(`Portal at ${s.strength || 0}% (${s.tier || 'FLICKER'}). Taps and shares raise it for everyone. More strength = more seats on every departure.`);
+  if (s.timeMsg) add(`The clock says: ${s.timeMsg}. What time is it where you are? Pick your era: type 1 to 13.`);
+  return out;
+}
+
 export function buildMessages(status, w) {
+  if (status && status.mode === 'gate') return buildGateMessages(status, w);
   const out = [];
   const add = (text, prio = 1) => out.push({ text: text.slice(0, MAX_LEN), prio });
   const s = status || {};

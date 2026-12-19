@@ -25,6 +25,7 @@
   .row { display:flex; gap:6px; flex-wrap:wrap; }
   input[type=text], input[type=number], select { flex:1 1 140px; background:#0f0d22; color:var(--txt); border:1px solid var(--line); border-radius:8px; padding:9px; font:inherit; min-width:0; }
   button { appearance:none; border:1px solid var(--line); background:#1d1a3a; color:var(--txt); border-radius:8px; padding:9px 12px; font:600 12px system-ui; cursor:pointer; min-height:38px; }
+  a.btnlink { display:inline-flex; align-items:center; border:1px solid var(--line); background:#1d1a3a; color:var(--txt); border-radius:8px; padding:9px 12px; font:600 12px system-ui; min-height:38px; box-sizing:border-box; text-decoration:none; }
   #feed { height: 150px; overflow-y: auto; font:11px/1.4 ui-monospace,Menlo,monospace; color:var(--dim); background:#0f0d22; border-radius:8px; padding:6px 8px; }
   #feed .big { color: var(--gold); }
   .note { color:var(--dim); font-size:12px; margin:6px 0 0; }
@@ -61,6 +62,30 @@
       </div>
       <div class="meta" id="bStatus">off</div>
     </div>
+  </div>
+
+  <h3>Gate Terminal (/gate)</h3>
+  <div class="card">
+    <p class="note">The second show format: a clock, 13 rotating gates and a boarding line. To show it, change your LIVE Studio Link source address to end in <b>/gate?obs&amp;lite</b> instead of <b>/?obs&amp;lite</b>. Change it back to return to the arena. Both use this same director.</p>
+    <div class="meta" id="gateMeta">gate page not open</div>
+    <div class="row" style="margin-top:6px">
+      <button id="gPick" type="button">Viewer types 7</button>
+      <button id="gRose" type="button">Rose ticket</button>
+      <button id="gGalaxy" type="button">Galaxy (Archangel)</button>
+      <button id="gLion" type="button">Lion (Ark charter)</button>
+      <button id="gLikes" type="button">500 likes</button>
+      <button id="gDepart" type="button">Depart now</button>
+      <button id="gClear" type="button">Clear line</button>
+    </div>
+    <div class="row" style="margin-top:6px">
+      <input id="gTime" type="text" maxlength="32" placeholder="Time message, e.g. TIME OF RESTORATION">
+      <button id="gTimeBtn" type="button">Set time message</button>
+    </div>
+    <div class="row" style="margin-top:6px">
+      <select id="gPortrait"><option value="">Guardian hologram: none</option></select>
+      <a id="gOpen" class="btnlink" href="/gate?obs&amp;lite" target="_blank" rel="noopener">Open /gate</a>
+    </div>
+    <p class="note">Upload the guardian picture under "Soundtrack &amp; backdrops", then pick it here. Owner chat commands: !depart, !dial 7, !time TEXT, !strength 80.</p>
   </div>
 
   <h3>Auto messages for chat</h3>

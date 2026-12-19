@@ -97,6 +97,7 @@ app.get('/api/health', (_req, res) =>
     recording: recorder.active,
     broadcast: broadcaster ? { status: broadcaster.state.status, fps: broadcaster.state.fps, bitrate: broadcaster.state.bitrate, speed: broadcaster.state.speed, res: broadcaster.state.res } : 'disabled',
     stage: lastStatus ? { fps: lastStatus.fps, res: lastStatus.res, cpuMs: lastStatus.perf && lastStatus.perf.total, quality: lastStatus.quality, round: lastStatus.round, dimension: lastStatus.dimension } : null,
+    gate: lastGate ? { fps: lastGate.fps, res: lastGate.res, cpuMs: lastGate.perf && lastGate.perf.total, phase: lastGate.phase, line: lastGate.line, strength: lastGate.strength, seenSecondsAgo: Math.round((Date.now() - lastGateAt) / 1000) } : null,
   })
 );
 
@@ -104,7 +105,11 @@ const server = http.createServer(app);
 const io = new Server(server, { serveClient: true });
 
 // ---------------------------------------------------------------- event bus
-let lastStatus = null;
+let lastStatus = null; // arena stage (/)
+let lastGate = null; // gate terminal stage (/gate)
+let lastGateAt = 0;
+// The status the chat bot talks about: the gate page while one is open, else the arena.
+const liveStatus = () => (lastGate && Date.now() - lastGateAt < 5000 ? lastGate : lastStatus);
 const replayer = new Replayer((evt) => publish(evt, 'replay'));
 
 function publish(evt, source) {
@@ -169,7 +174,7 @@ chatbot.on('status', (st) => io.to('director').emit('chatbot', st));
 // the chat bot follows the room the game is reading, only while it is live
 setInterval(() => {
   const room = bridge.state.status === 'connected' ? bridge.username : '';
-  chatbot.tick(lastStatus, weights.data, room).catch((e) => console.warn('[chatbot]', e.message));
+  chatbot.tick(liveStatus(), weights.data, room).catch((e) => console.warn('[chatbot]', e.message));
 }, 5000);
 
 const mock = new MockDriver((kind, raw) => publish(normMock.normalize(kind, raw), 'mock'));
@@ -177,6 +182,7 @@ const mock = new MockDriver((kind, raw) => publish(normMock.normalize(kind, raw)
 // ------------------------------------------------------ owner chat commands
 // Type these in your own TikTok chat (or as a moderator): !hh, !boss, !stagger b,
 // !limit a, !gate b, !reset, !heal a, !meteor a, !theme heaven-hell, !set atb.baseSeconds 3, !say text
+// Gate Terminal: !depart, !dial 7, !time THE GREAT RESTORATION, !strength 80
 function teamArg(a) {
   const s = String(a || '').toLowerCase();
   return s === 'a' || s === 'left' || s === '1' ? 'A' : s === 'b' || s === 'right' || s === '2' ? 'B' : null;
@@ -246,6 +252,18 @@ function handleOwnerCommand(evt) {
       weights.patch(p, v === 'true' ? true : v === 'false' ? false : Number.isFinite(num) ? num : v);
       break;
     }
+    case 'depart':
+      stage({ type: 'gate:depart' });
+      break;
+    case 'dial':
+      stage({ type: 'gate:dial', n: Number(rest[0]) || 1 });
+      break;
+    case 'time':
+      stage({ type: 'gate:time', text: rest.join(' ').slice(0, 32) });
+      break;
+    case 'strength':
+      stage({ type: 'gate:strength', value: Number(rest[0]) || 0 });
+      break;
     case 'say':
       stage({ type: 'announce', text: rest.join(' ').slice(0, 120) });
       break;
@@ -315,8 +333,9 @@ io.on('connection', (socket) => {
     socket.emit('broadcast', broadcaster ? { available: true, ...broadcaster.state } : { available: false });
     socket.emit('recordings', { list: listRecordings(REC_DIR), recording: recorder.active, file: path.basename(recorder.file || ''), replaying: replayer.active });
     if (lastStatus) socket.emit('status', lastStatus);
+    if (lastGate) socket.emit('gate', lastGate);
     socket.emit('chatbot', chatbot.state);
-    socket.on('chatbot:next', () => chatbot.nextSuggestion(lastStatus, weights.data));
+    socket.on('chatbot:next', () => chatbot.nextSuggestion(liveStatus(), weights.data));
 
     attachControls(socket);
   } else {
@@ -326,6 +345,13 @@ io.on('connection', (socket) => {
     socket.emit('weights', weights.data);
     socket.emit('hall', hall);
     socket.on('status', (s) => {
+      if (!s || typeof s !== 'object') return;
+      if (s.mode === 'gate') {
+        lastGate = s;
+        lastGateAt = Date.now();
+        io.to('director').emit('gate', s);
+        return;
+      }
       lastStatus = s;
       io.to('director').emit('status', s);
     });

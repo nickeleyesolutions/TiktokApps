@@ -234,6 +234,40 @@ fame and recordings are kept:
 bash TiktokApps/arcade/deploy/update.sh
 ```
 
+### Switching versions (revert)
+
+`update.sh` takes an optional branch name. The branch `arena-v1-stable` is the
+arena exactly as it was before the Gate Terminal. To go back to it:
+
+```bash
+bash ~/TiktokApps/arcade/deploy/update.sh arena-v1-stable
+```
+
+To return to the latest version (arena plus Gate Terminal):
+
+```bash
+bash ~/TiktokApps/arcade/deploy/update.sh claude/confident-pascal-8nd2c3
+```
+
+Settings, uploads, hall of fame and recordings stay in place either way.
+
+## Gate Terminal (second show format)
+
+Same server, same director, a different page. In TikTok LIVE Studio, edit the
+Link source and change the address ending from `/?obs&lite` to
+`/gate?obs&lite`. Change it back to show the arena again. No restart needed.
+
+- Viewers type 1 to 13 (or a destination word like ORION or MARS) to pick a gate.
+- Any gift puts them in the boarding line with an on-screen pass; bigger or
+  repeated gifts move the pass up a class. ARCHANGEL and up board first; an
+  ARK COMMANDER makes their gate depart next.
+- Taps, shares, follows and gifts charge the portal; strength sets how many
+  seats each departure has.
+- Guardian hologram: upload the picture under "Soundtrack & backdrops", then
+  pick it in the director's Gate Terminal card.
+- Owner chat commands: `!depart`, `!dial 7`, `!time YOUR MESSAGE`, `!strength 80`.
+- Director buttons in the Gate Terminal card test everything without going live.
+
 ## Troubleshooting
 
 - `curl -s localhost:3000/api/health` on the VM: `bridge.status`, `broadcast.status`, `stage.fps`.
