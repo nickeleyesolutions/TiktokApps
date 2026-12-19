@@ -228,7 +228,10 @@ a game fps of 28 or more, and an audio level well above -91 dB.
 ## Getting updates
 
 When I push changes, run this on the VM. Your settings, tuned weights, hall of
-fame and recordings are kept:
+fame and recordings are kept. (One exception, once: if `config/weights.json`
+still has keys from the old boarding version of /gate, such as `gate.tiers`,
+the server drops them and resets `gate.perShare` and `gate.perFollow` to the
+new defaults, because those two now mean charge points.)
 
 ```bash
 bash TiktokApps/arcade/deploy/update.sh
@@ -345,9 +348,14 @@ Link source and change the address ending from `/?obs&lite` to
   "Share", Rose, Galaxy, Lion) to try everything without going live.
 - Owner chat commands: `!round` (start a round), `!end` or `!depart` (lock
   the round now), `!skip` (skip the cutscene), `!light 3 7 11` (next round's
-  gates), `!charge 7 80` (set lit gate 7's charge), `!dial 7` (gate 7 lights
-  next round), `!time YOUR MESSAGE`, `!strength 80` (set every lit gate's
-  charge). `!gate` stays the arena's command.
+  gates), `!charge 7 80` (set lit gate 7's charge to 80 points), `!dial 7`
+  (gate 7 lights next round), `!time YOUR MESSAGE`, `!strength 80` (set every
+  lit gate's charge to 80 points). `!gate` stays the arena's command.
+- `!charge` and `!strength` values are charge points, not percent: 300
+  (`gate.chargeGoal`) is full energy. A missing, non-number or negative value
+  is ignored. The director shows each gate's charge as a percentage of
+  `chargeGoal`, or of the leading gate's charge when that is higher, so
+  `!charge 7 80` shows as 27.
 - `/gate?preview` (the director's Preview button) watches the show without reporting numbers back, so it never fights the LIVE Studio page.
 
 ## Troubleshooting
