@@ -201,6 +201,55 @@ export const DEFAULT_WEIGHTS = {
       { name: 'NEW JERUSALEM', era: 'THE AGE TO COME', keys: ['jerusalem', 'zion', 'heaven'], color: '#ffffff' },
     ],
   },
+  // Ascension Classic (/gate-classic): the old boarding portal. Pick a gate in chat, class by coins.
+  gateClassic: {
+    enabled: true,
+    title: 'ASCENSION TIME', // show name: clock header, page title, chat bot welcome
+    timeZone: '', // '' = the clock of the computer showing the page; or e.g. 'America/Chicago'
+    timeMessage: 'TIME TO MANIFEST', // "IT IS TIME FOR" line; owner command !time sets it live
+    // Shown on its own in the ticker, exact KJV wording (public domain outside the UK). '' hides it.
+    motto: 'GIVE, AND IT SHALL BE GIVEN UNTO YOU; GOOD MEASURE, PRESSED DOWN, AND SHAKEN TOGETHER, AND RUNNING OVER, SHALL MEN GIVE INTO YOUR BOSOM. FOR WITH THE SAME MEASURE THAT YE METE WITHAL IT SHALL BE MEASURED TO YOU AGAIN.',
+    mottoRef: 'LUKE 6:38 (KJV)',
+    portrait: '', // an uploaded image in public/assets, shown as the guardian hologram
+    portraitName: 'ARCHANGEL-12',
+    firstDepart: 30,
+    departEvery: 45, // boarding countdown between departures (s)
+    dialSeconds: 7,
+    openSeconds: 9,
+    standbyOpenSeconds: 3,
+    closeSeconds: 2,
+    charter: true, // an ARK COMMANDER pass makes its gate depart next, at full strength
+    charterSeconds: 8,
+    classes: [1, 10, 100, 1000, 10000], // min coins: PILGRIM, VOYAGER, FIRST CLASS, ARCHANGEL, ARK COMMANDER
+    tiers: [0, 20, 45, 70, 95], // strength %: FLICKER, STABLE, RADIANT, SERAPHIC, OPEN HEAVEN
+    capacity: [3, 5, 8, 12, 40], // seats per departure at each strength tier
+    strengthPerCoin: 1.2,
+    strengthExp: 0.6, // strength = perCoin * coins^exp (sublinear, like gift power)
+    perLike: 0.01,
+    perShare: 2,
+    perFollow: 3,
+    decayPerSec: 0.25,
+    syncTimes: ['11:11', '12:12', '1:11', '2:22', '3:33', '4:44', '5:55', '10:10'],
+    syncMul: 2, // gifts charge the portal double during a sync minute
+    maxLine: 60,
+    seats: 8, // chairs drawn in the boarding lounge
+    voice: true,
+    gates: [
+      { name: 'EDEN', era: 'BEFORE TIME', keys: ['eden', 'garden'], color: '#5effc8' },
+      { name: 'CITY OF ENOCH', era: 'PRE-FLOOD', keys: ['enoch'], color: '#a98bff' },
+      { name: 'GIZA PLATEAU', era: '2560 BC', keys: ['giza', 'egypt', 'pyramid', 'pyramids'], color: '#ffd34a' },
+      { name: "SOLOMON'S TEMPLE", era: '957 BC', keys: ['solomon', 'temple'], color: '#ffb347' },
+      { name: 'SUNKEN ATLANTIS', era: '9600 BC', keys: ['atlantis', 'sunken'], color: '#41e2ff' },
+      { name: 'LUNAR ARK', era: '2069 AD', keys: ['moon', 'lunar', 'luna'], color: '#dfe8ff' },
+      { name: 'MARS DOME ONE', era: '2142 AD', keys: ['mars', 'dome'], color: '#ff6a4a' },
+      { name: 'CRYSTAL CITY', era: '2222 AD', keys: ['crystal'], color: '#8bf3ff' },
+      { name: 'TITAN SKYPORT', era: '2401 AD', keys: ['titan', 'saturn'], color: '#ffcf7a' },
+      { name: 'ORION BELT', era: '3333 AD', keys: ['orion'], color: '#7aa8ff' },
+      { name: 'PLEIADES HARBOR', era: 'THE 5TH DIMENSION', keys: ['pleiades', 'harbor', '5d'], color: '#ff8be0' },
+      { name: 'ANDROMEDA', era: 'YEAR 1,000,000', keys: ['andromeda'], color: '#c48bff' },
+      { name: 'NEW JERUSALEM', era: 'THE AGE TO COME', keys: ['jerusalem', 'zion', 'heaven'], color: '#ffffff' },
+    ],
+  },
 };
 
 // Slider/toggle schema for the director. type: range | toggle | select
@@ -344,6 +393,16 @@ export const SCHEMA = [
   { group: 'Gate', path: 'gate.maxFightersPerCrew', label: 'Fighters on screen per crew', min: 3, max: 20, step: 1 },
   { group: 'Gate', path: 'gate.syncMul', label: 'Sync minute gift multiplier', min: 1, max: 4, step: 0.5 },
   { group: 'Gate', path: 'gate.voice', label: 'Gate announcer voice', type: 'toggle' },
+  { group: 'Ascension Classic', path: 'gateClassic.enabled', label: 'Ascension Classic running (/gate-classic)', type: 'toggle' },
+  { group: 'Ascension Classic', path: 'gateClassic.departEvery', label: 'Departure every (s)', min: 20, max: 180, step: 5 },
+  { group: 'Ascension Classic', path: 'gateClassic.dialSeconds', label: 'Dial sequence (s)', min: 3, max: 15, step: 0.5 },
+  { group: 'Ascension Classic', path: 'gateClassic.openSeconds', label: 'Gate open (s)', min: 4, max: 20, step: 1 },
+  { group: 'Ascension Classic', path: 'gateClassic.decayPerSec', label: 'Portal strength drain (%/s)', min: 0, max: 2, step: 0.05 },
+  { group: 'Ascension Classic', path: 'gateClassic.strengthPerCoin', label: 'Strength per coin', min: 0.2, max: 5, step: 0.1 },
+  { group: 'Ascension Classic', path: 'gateClassic.perLike', label: 'Strength per like', min: 0, max: 0.1, step: 0.005 },
+  { group: 'Ascension Classic', path: 'gateClassic.syncMul', label: 'Sync minute gift multiplier', min: 1, max: 4, step: 0.5 },
+  { group: 'Ascension Classic', path: 'gateClassic.charter', label: 'Ark Commander charters the gate', type: 'toggle' },
+  { group: 'Ascension Classic', path: 'gateClassic.voice', label: 'Gate announcer voice', type: 'toggle' },
   { group: 'Stream', path: 'audio.master', label: 'Volume', min: 0, max: 1, step: 0.05 },
   { group: 'Stream', path: 'audio.tts', label: 'TTS announcer', type: 'toggle' },
   { group: 'Stream', path: 'audio.voice', label: 'Announcer voice', type: 'select', options: ['female', 'male', 'auto'] },

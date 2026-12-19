@@ -5,7 +5,7 @@
 // Runs in plain Node: the battle logic has no DOM dependency outside drawing.
 import assert from 'node:assert/strict';
 import { createNormalizer } from '../public/js/shared/normalizer.js';
-import { DEFAULT_WEIGHTS } from '../public/js/shared/defaults.js';
+import { DEFAULT_WEIGHTS, SCHEMA } from '../public/js/shared/defaults.js';
 import { clone, deepMerge, setPath, getPath } from '../public/js/shared/objpath.js';
 
 let passed = 0;
@@ -1115,6 +1115,12 @@ console.log('gate terminal');
     assert.ok(crew()[0].warden && crew()[0].id === null);
     assert.equal(c.count(1).members, 0);
   });
+  test('gate: commands for Ascension Classic are ignored', () => {
+    const { gt } = mk();
+    const before = JSON.stringify(gt.status());
+    for (const type of ['classic:depart', 'classic:dial', 'classic:time', 'classic:strength', 'classic:clear']) gt.command({ type, gate: 3, value: 0, text: 'X' });
+    assert.equal(JSON.stringify(gt.status()), before);
+  });
 }
 
 console.log('chat bot wording');
@@ -1226,6 +1232,326 @@ console.log('\nowner commands');
     for (const other of ['boss', 'gate b', 'hh', 'set a 1']) assert.equal(p(other), undefined, other);
   });
 }
+
+// ------------------------------------------------------ ascension classic rules (the old portal)
+// ------------------------------------------------------ gate terminal rules
+console.log('gate classic');
+{
+  const { GateTerminal, classFor, tierFor, syncLabel } = await import('../public/js/gate-classic/rules.js');
+  const mk = (over = {}) => {
+    const w = deepMerge(clone(DEFAULT_WEIGHTS), { gateClassic: over });
+    const log = [];
+    const on = new Proxy({}, { get: (_t, k) => (...a) => log.push([k, ...a]) });
+    let now = new Date(2026, 11, 19, 15, 0, 0);
+    const gt = new GateTerminal({ weights: () => w, now: () => now, on });
+    return { gt, w, log, setNow: (d) => (now = d) };
+  };
+  const u = (id) => ({ id, uid: id, name: id, avatar: '' });
+  const gift = (id, coins, delta = 1) => ({ type: 'gift', user: u(id), gift: { id: 'x', name: 'G', coins, streakable: delta > 1 }, delta, total: delta });
+  const chat = (id, text) => ({ type: 'chat', user: u(id), text });
+  const run = (gt, secs) => {
+    for (let i = 0; i < secs * 20; i++) gt.update(0.05);
+  };
+
+  test('classic: chat picks by number, "gate N" and destination word; junk is ignored', () => {
+    const { gt } = mk();
+    assert.equal(gt.parseChoice('7'), 6);
+    assert.equal(gt.parseChoice('gate 13'), 12);
+    assert.equal(gt.parseChoice('#2'), 1);
+    assert.equal(gt.parseChoice('take me to orion please'), 9);
+    assert.equal(gt.parseChoice('14'), -1);
+    assert.equal(gt.parseChoice('0'), -1);
+    assert.equal(gt.parseChoice('hello'), -1);
+  });
+  test('classic: class follows coin thresholds and gifts upgrade one ticket', () => {
+    const { gt, w, log } = mk();
+    assert.equal(classFor(1, w.gateClassic), 0);
+    assert.equal(classFor(99, w.gateClassic), 1);
+    assert.equal(classFor(100, w.gateClassic), 2);
+    assert.equal(classFor(29999, w.gateClassic), 4);
+    gt.handle(chat('kat', '5'));
+    gt.handle(gift('kat', 1, 5));
+    gt.handle(gift('kat', 1, 6)); // streak continues: 11 coins
+    assert.equal(gt.line.length, 1, 'one ticket per viewer');
+    assert.equal(gt.line[0].gate, 4);
+    assert.equal(gt.line[0].coins, 11);
+    assert.equal(gt.line[0].cls, 1);
+    assert.ok(log.some((l) => l[0] === 'ticket' && l[2] === true), 'upgrade announced');
+    gt.handle({ ...gift('kat', 1, 0), delta: 0 });
+    assert.equal(gt.line[0].coins, 11, 'streak end adds nothing');
+  });
+  test('classic: changing gate in chat moves an existing ticket', () => {
+    const { gt } = mk();
+    gt.handle(gift('z', 1));
+    gt.handle(chat('z', '9'));
+    assert.equal(gt.line[0].gate, 8);
+  });
+  test('classic: archangel boards first, departure takes only that gate, capacity by tier', () => {
+    const { gt, w } = mk({ firstDepart: 1 });
+    for (let i = 0; i < 6; i++) {
+      gt.handle(chat('p' + i, '2'));
+      gt.handle(gift('p' + i, 1));
+    }
+    gt.handle(chat('angel', '4'));
+    gt.handle(gift('angel', 1000));
+    assert.equal(gt.nextGate(), 3, 'archangel gate departs next');
+    gt.strength = 0; // FLICKER: 3 seats
+    gt.update(0); // settle tier
+    run(gt, 1 + w.gateClassic.dialSeconds + 0.2);
+    assert.equal(gt.phase, 'open');
+    assert.equal(gt.departing.gate, 3);
+    assert.deepEqual(gt.departing.passengers.map((p) => p.id), ['angel']);
+    run(gt, w.gateClassic.openSeconds + w.gateClassic.closeSeconds + 0.2);
+    assert.equal(gt.phase, 'boarding');
+    assert.equal(gt.arrivals[0].name, 'angel');
+    // next: gate 2 (pointer moved past 4, wraps to the first gate with passengers)
+    assert.equal(gt.nextGate(), 1);
+    gt.command({ type: 'classic:depart' });
+    gt.strength = 0;
+    run(gt, w.gateClassic.dialSeconds + 0.2);
+    assert.equal(gt.departing.passengers.length, w.gateClassic.capacity[0], 'seats limited by strength tier');
+    assert.equal(gt.line.length, 6 - w.gateClassic.capacity[0], 'the rest keep their place');
+  });
+  test('classic: ark commander charters the gate at full strength, unlimited seats', () => {
+    const { gt, w, log } = mk({ capacity: [3, 3, 3, 3, 3] });
+    for (let i = 0; i < 20; i++) {
+      gt.handle(chat('q' + i, '11'));
+      gt.handle(gift('q' + i, 1));
+    }
+    gt.handle(chat('whale', '11'));
+    gt.handle(gift('whale', 29999));
+    assert.equal(gt.charter, 10);
+    assert.equal(Math.round(gt.strength), 100);
+    assert.ok(gt.t <= w.gateClassic.charterSeconds);
+    assert.ok(log.some((l) => l[0] === 'charter'));
+    run(gt, w.gateClassic.charterSeconds + w.gateClassic.dialSeconds + 0.3);
+    assert.equal(gt.departing.passengers.length, 21, 'charter takes everyone at that gate, past the 3-seat cap');
+    assert.equal(gt.departing.passengers[0].id, 'whale');
+    assert.equal(gt.status().charter, 11);
+  });
+  test('classic: a second ark commander queues, then charters after the first leaves', () => {
+    const { gt, w, log } = mk();
+    gt.handle(chat('w1', '3'));
+    gt.handle(gift('w1', 29999));
+    gt.handle(chat('w2', '8'));
+    gt.handle(gift('w2', 29999));
+    assert.equal(gt.charter, 2);
+    assert.ok(log.some((l) => l[0] === 'charter' && l[1].id === 'w2' && l[2] === true), 'queued charter announced as queued');
+    run(gt, w.gateClassic.charterSeconds + w.gateClassic.dialSeconds + w.gateClassic.openSeconds + 0.3);
+    assert.equal(gt.phase, 'close');
+    assert.equal(gt.charter, 7, 'queued charter takes over');
+    run(gt, w.gateClassic.closeSeconds + 0.2);
+    assert.ok(gt.t <= w.gateClassic.charterSeconds + 0.01, 'and departs soon');
+  });
+  test('classic: a charter bought while its gate is open (and full) survives the close', () => {
+    const { gt, w } = mk({ firstDepart: 1, capacity: [1, 1, 1, 1, 1] });
+    gt.handle(chat('a', '3'));
+    gt.handle(gift('a', 1));
+    run(gt, 1 + w.gateClassic.dialSeconds + 0.2);
+    assert.equal(gt.phase, 'open');
+    gt.handle(chat('whale', '3'));
+    gt.handle(gift('whale', 29999));
+    assert.ok(!gt.departing.passengers.some((p) => p.id === 'whale'), 'no seat left');
+    assert.equal(gt.charter, 2);
+    run(gt, w.gateClassic.openSeconds + w.gateClassic.closeSeconds + 0.3);
+    assert.equal(gt.phase, 'boarding');
+    assert.equal(gt.charter, 2, 'charter kept');
+    assert.ok(gt.t <= w.gateClassic.charterSeconds + 0.01);
+    run(gt, w.gateClassic.charterSeconds + w.gateClassic.dialSeconds + 0.2);
+    assert.equal(gt.departing.gate, 2);
+    assert.ok(gt.departing.passengers.some((p) => p.id === 'whale'));
+  });
+  test('classic: host !dial is a priority dial, not reported as an ark charter', () => {
+    const { gt } = mk();
+    gt.command({ type: 'classic:dial', n: 5 });
+    assert.equal(gt.nextGate(), 4);
+    assert.equal(gt.status().charter, null);
+    assert.equal(gt.status().priority, 5);
+  });
+  test('classic: loose keyword chat keeps a held seat; exact picks move it and the charter follows', () => {
+    const { gt } = mk();
+    gt.handle(chat('w', '11'));
+    gt.handle(gift('w', 29999));
+    gt.handle(chat('w', 'omg this is heaven'));
+    assert.equal(gt.line[0].gate, 10, 'sentence with a gate word does not move the seat');
+    assert.equal(gt.charter, 10);
+    gt.handle(chat('w', 'moon'));
+    assert.equal(gt.line[0].gate, gt.parseChoice('moon'));
+    assert.equal(gt.charter, gt.line[0].gate, 'charter follows its holder');
+    gt.handle(chat('w', '2'));
+    assert.equal(gt.charter, 1);
+  });
+  test('classic: strength is sublinear, capped, drains, and likes add a little', () => {
+    const { gt, w } = mk();
+    gt.handle(gift('a', 1));
+    const one = gt.strength;
+    gt.strength = 0;
+    gt.handle(gift('b', 100));
+    assert.ok(gt.strength < one * 100 && gt.strength > one, 'sublinear');
+    gt.handle(gift('c', 100000));
+    assert.equal(gt.strength, 100, 'capped');
+    run(gt, 10);
+    assert.ok(Math.abs(gt.strength - (100 - 10 * w.gateClassic.decayPerSec)) < 0.01, 'drains');
+    gt.strength = 0;
+    gt.handle({ type: 'like', user: u('l'), count: 100 });
+    assert.ok(Math.abs(gt.strength - 100 * w.gateClassic.perLike) < 1e-9);
+    assert.equal(tierFor(96, w.gateClassic), 4);
+  });
+  test('classic: sync minutes on a 12-hour clock double gift charge', () => {
+    const { gt, w, setNow } = mk();
+    assert.equal(syncLabel(new Date(2026, 0, 1, 23, 11), w.gateClassic), '11:11');
+    assert.equal(syncLabel(new Date(2026, 0, 1, 14, 22), w.gateClassic), '2:22');
+    assert.equal(syncLabel(new Date(2026, 0, 1, 14, 23), w.gateClassic), '');
+    setNow(new Date(2026, 0, 1, 11, 11, 30));
+    gt.update(0.05);
+    assert.equal(gt.sync, '11:11');
+    gt.handle(gift('s', 1));
+    assert.ok(Math.abs(gt.strength - gt.giftPoints(1) * w.gateClassic.syncMul) < 1e-9);
+  });
+  test('classic: a pass bought while a gate is open boards it if seats are left; no-pick passes default to it', () => {
+    const { gt, w, log } = mk({ firstDepart: 1 });
+    gt.handle(chat('a', '6'));
+    gt.handle(gift('a', 1));
+    gt.strength = 0; // 3 seats
+    run(gt, 1 + w.gateClassic.dialSeconds + 0.2);
+    assert.equal(gt.phase, 'open');
+    assert.equal(gt.departing.gate, 5);
+    gt.handle(gift('late', 1)); // never picked a gate
+    assert.ok(gt.departing.passengers.some((p) => p.id === 'late'), 'late pass boards');
+    assert.ok(log.some((l) => l[0] === 'board'));
+    gt.handle(gift('late2', 1));
+    gt.handle(gift('late3', 1)); // seats full: goes to the next gate, not the back of the rotation
+    assert.equal(gt.departing.passengers.length, w.gateClassic.capacity[0]);
+    assert.equal(gt.line.length, 1);
+    assert.notEqual(gt.line[0].gate, 5, 'a full open gate is not the default');
+    run(gt, w.gateClassic.openSeconds + 0.2);
+    assert.equal(gt.phase, 'close');
+    gt.handle(gift('closing', 1));
+    const cg = gt.line.find((p) => p.id === 'closing').gate;
+    assert.equal(gt.traveled, w.gateClassic.capacity[0]);
+    run(gt, w.gateClassic.closeSeconds + 0.2);
+    assert.equal(gt.phase, 'boarding');
+    assert.equal(gt.nextGate(), cg, 'during close, a no-pick pass goes to the next departure');
+    // with nobody waiting, a pass bought during close goes to the following gate, not the one that just left
+    const t2 = mk({ firstDepart: 0.5 });
+    run(t2.gt, 0.5 + t2.w.gateClassic.dialSeconds + t2.w.gateClassic.standbyOpenSeconds + 0.3);
+    assert.equal(t2.gt.phase, 'close');
+    t2.gt.handle(gift('c2', 1));
+    assert.equal(t2.gt.line[0].gate, (t2.gt.departing.gate + 1) % 13);
+  });
+  test('classic: line stays bounded and never drops a higher class for a lower one', () => {
+    const { gt } = mk({ maxLine: 5 });
+    gt.handle(gift('vip', 1000));
+    for (let i = 0; i < 10; i++) gt.handle(gift('n' + i, 1));
+    assert.equal(gt.line.length, 5);
+    assert.ok(gt.line.some((p) => p.id === 'vip'));
+  });
+  test('classic: a pass that cannot fit gets no ticket, and its coins count on the next gift', () => {
+    const { gt, log } = mk({ maxLine: 2 });
+    gt.handle(gift('a', 100));
+    gt.handle(gift('b', 100));
+    log.length = 0;
+    gt.handle(gift('late', 5));
+    assert.ok(!gt.line.some((p) => p.id === 'late'));
+    assert.ok(!log.some((l) => l[0] === 'ticket'), 'no false pass');
+    assert.ok(log.some((l) => l[0] === 'full'));
+    gt.handle(gift('late', 1000));
+    const p = gt.line.find((x) => x.id === 'late');
+    assert.ok(p, 'a higher class fits');
+    assert.equal(p.coins, 1005, 'banked coins counted');
+  });
+  test('classic: serialize/restore keeps the line and choices; NaN-free status', () => {
+    const { gt } = mk();
+    gt.handle(chat('r', '3'));
+    gt.handle(gift('r', 100));
+    const { gt: g2 } = mk();
+    g2.restore(JSON.parse(JSON.stringify(gt.serialize())));
+    assert.equal(g2.line.length, 1);
+    assert.equal(g2.line[0].cls, 2);
+    assert.equal(g2.choices.get('r'), 2);
+    const st = g2.status();
+    assert.equal(st.mode, 'gate-classic');
+    for (const k of ['t', 'strength', 'line', 'capacity', 'gate']) assert.ok(Number.isFinite(st[k]), k);
+  });
+  test('classic: a reload while the gate is open loses nobody', () => {
+    const { gt, w } = mk({ firstDepart: 1 });
+    gt.handle(chat('x', '3'));
+    gt.handle(gift('x', 1000));
+    run(gt, 1 + w.gateClassic.dialSeconds + 0.2);
+    assert.equal(gt.phase, 'open');
+    assert.equal(gt.line.length, 0);
+    const { gt: g2 } = mk();
+    g2.restore(JSON.parse(JSON.stringify(gt.serialize())));
+    assert.equal(g2.traveled, 1);
+    assert.equal(g2.arrivals[0].name, 'x');
+    assert.equal(g2.pointer, 3, 'rotation moved past the gate that left');
+  });
+  test('classic: 10 simulated minutes with a busy room stay consistent', () => {
+    const { gt, w } = mk();
+    let seq = 0;
+    for (let s = 0; s < 600 * 20; s++) {
+      if (s % 7 === 0) gt.handle(chat('v' + (s % 50), String(1 + (s % 13))));
+      if (s % 31 === 0) gt.handle(gift('v' + (s % 50), [1, 5, 30, 100, 1000][seq++ % 5]));
+      if (s % 3 === 0) gt.handle({ type: 'like', user: u('v1'), count: 15 });
+      gt.update(0.05);
+      assert.ok(Number.isFinite(gt.strength) && gt.strength >= 0 && gt.strength <= 100);
+      assert.ok(gt.line.length <= w.gateClassic.maxLine);
+    }
+    assert.ok(gt.traveled > 0, 'people arrived');
+    assert.ok(new Set(gt.line.map((p) => p.id)).size === gt.line.length, 'one ticket per viewer');
+  });
+
+  test('classic: commands for the new portal are ignored', () => {
+    const { gt } = mk();
+    const before = JSON.stringify(gt.status());
+    gt.command({ type: 'gate:round' });
+    gt.command({ type: 'gate:depart' });
+    gt.command({ type: 'gate:dial', gate: 3 });
+    gt.command({ type: 'gate:strength', value: 0 });
+    gt.command({ type: 'gate:clear' });
+    assert.equal(JSON.stringify(gt.status()), before);
+  });
+  const { migrateWeights } = await import('../src/weightsStore.js');
+  test('classic: the weights migration leaves gateClassic alone', () => {
+    const classic = { tiers: [0, 20, 45, 70, 95], perShare: 2 };
+    const obj = { gate: { tiers: [0], perTap: 1 }, gateClassic: clone(classic) };
+    assert.equal(migrateWeights(obj), true);
+    assert.deepEqual(obj.gateClassic, classic);
+    assert.ok(!('tiers' in obj.gate));
+    assert.equal(obj.gate.perTap, 1);
+    const only = { gateClassic: clone(classic) };
+    assert.equal(migrateWeights(only), false);
+    assert.deepEqual(only.gateClassic, classic);
+  });
+  test('classic: the shared defaults carry gateClassic with all 13 gates and its own director group', () => {
+    assert.equal(DEFAULT_WEIGHTS.gateClassic.gates.length, 13);
+    assert.deepEqual(DEFAULT_WEIGHTS.gateClassic.tiers, [0, 20, 45, 70, 95]);
+    const rows = SCHEMA.filter((r) => r.group === 'Ascension Classic');
+    assert.ok(rows.length >= 8);
+    for (const r of rows) {
+      assert.ok(r.path.startsWith('gateClassic.'), r.path);
+      assert.notEqual(getPath(DEFAULT_WEIGHTS, r.path), undefined, r.path);
+    }
+    assert.ok(!SCHEMA.some((r) => r.group === 'Gate' && r.path.startsWith('gateClassic')));
+  });
+  const fs = await import('node:fs');
+  test('classic: no "ticket" in on-screen or director text', () => {
+    const strings = (src) => [...src.matchAll(/'((?:[^'\\\n]|\\.)*)'|"((?:[^"\\\n]|\\.)*)"|`((?:[^`\\]|\\.)*)`/g)].map((m) => m[1] ?? m[2] ?? m[3]);
+    for (const f of ['public/js/gate-classic/view.js', 'public/js/gate-classic/main.js']) {
+      const src = fs.readFileSync(new URL('../' + f, import.meta.url), 'utf8').split('\n').map((l) => l.replace(/^\s*\/\/.*$/, '')).join('\n');
+      for (const s of strings(src)) {
+        if (s === 'ticket') continue; // sfx rate-limit key, never shown
+        assert.ok(!/ticket/i.test(s), `${f}: ${s}`);
+      }
+    }
+    const dir = fs.readFileSync(new URL('../public/director.html', import.meta.url), 'utf8');
+    const visible = dir.replace(/<script[\s\S]*?<\/script>/g, '').replace(/<style[\s\S]*?<\/style>/g, '');
+    assert.ok(!/ticket/i.test(visible), 'director.html markup');
+    for (const s of strings(dir.match(/<script[\s\S]*?<\/script>/g)?.join('\n') || '')) assert.ok(!/ticket/i.test(s), `director.html: ${s}`);
+    assert.ok(!/ticket/i.test(fs.readFileSync(new URL('../public/gate-classic.html', import.meta.url), 'utf8')));
+  });
+}
+
 
 // ------------------------------------------------------ weights file migration
 console.log('\nweights store');
