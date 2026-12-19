@@ -13,8 +13,16 @@ HOST=""
 if [ -f /etc/caddy/Caddyfile ]; then
   HOST=$(awk 'NF && $1 !~ /^#/ { print $1; exit }' /etc/caddy/Caddyfile)
 fi
+IP=$(curl -fs -m 3 -H "Metadata-Flavor: Google" http://metadata.google.internal/computeMetadata/v1/instance/network-interfaces/0/access-configs/0/external-ip || true)
+if [ -n "$IP" ] && [ -n "$HOST" ] && [[ "$HOST" == *.sslip.io ]] && [ "$HOST" != "${IP//./-}.sslip.io" ]; then
+  echo "WARNING: this VM's public IP is now ${IP}, but the HTTPS address still points at ${HOST}."
+  echo "That old address now reaches some other machine. Fix it with:"
+  echo "  sudo bash ~/TiktokApps/arcade/deploy/https-setup.sh"
+  echo "then run this script again, and change the LIVE Studio Link to the new address."
+  echo "To stop the IP changing: reserve it as a static IP (see GOOGLE_CLOUD.md)."
+  HOST="${IP//./-}.sslip.io"
+fi
 if [ -z "$HOST" ]; then
-  IP=$(curl -fs -H "Metadata-Flavor: Google" http://metadata.google.internal/computeMetadata/v1/instance/network-interfaces/0/access-configs/0/external-ip || true)
   HOST=${IP:+${IP//./-}.sslip.io}
 fi
 [ -n "$HOST" ] || HOST="YOUR-SERVER-ADDRESS"
